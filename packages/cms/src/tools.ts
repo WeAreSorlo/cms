@@ -423,9 +423,20 @@ const maxReplaced = 100
 const formFields = z
   .array(z.record(z.string(), z.unknown()))
   .describe(
-    "The form's fields as Sorlo Forms schemas, as list_forms shows them: each with a name, a type of core's inputs, " +
-      'such as text, email, textarea, select or checkbox, a label, and required and options as it needs.',
+    "The form's fields as Sorlo Forms schemas, as list_forms shows them: each with a name, a type, a label, and the " +
+      'settings and options its type takes, as list_form_field_types gives them.',
   )
+
+// Refuses form fields that the form editor's field editor wouldn't save, which the admin leaves to the browser
+async function checkSentFields(fields: unknown) {
+  const problems = await sentProblems(fields, inputs)
+  if (problems.length) throw refused(`It doesn't pass its checks:\n${problems.join('\n')}`)
+}
+
+const conditionsHelp =
+  'A field shows only when its conditions match: [{ "rules": [{ "field": "<a field beside it>", "operator": ' +
+  '"equals", "value": "…" }] }] matches when every rule in any one group does, with the operators equals, ' +
+  'notEquals, contains, notContains, startsWith, greaterThan, lessThan, empty and notEmpty.'
 
 // A form's fields, each with the id the schema builder would give it, such as fld_k3x9q2mz, where the model gave none
 const withIds = (fields: unknown) => {
@@ -482,6 +493,15 @@ function editorOf(input: Input) {
   const options: Array<FieldSchema> = schema.find((field) => field.name === 'options')?.options?.fields ?? []
   return { schema, settings: schema.filter((field) => field.name !== 'options'), options }
 }
+
+// The field types a palette offers, each as its field editor shows it, leaving out those it has no editor for
+const fieldTypesOf = (palette: Record<string, Input>) =>
+  Object.entries(palette).flatMap(([type, input]) => {
+    const { schema, settings, options } = editorOf(input)
+    if (!schema.length) return []
+    const named = { name: input.name?.(), description: input.description?.(), category: input.category?.() }
+    return [{ type, ...named, settings: settings.map((setting) => setting.name), options }]
+  })
 
 // The keys a field can hold besides the settings its field editor shows, which the schema builder keeps
 const keptKeys = ['id', 'type', 'defaultValue', 'readonly', 'disabled']
@@ -943,6 +963,17 @@ export const tools = [
   }),
 
   tool({
+    name: 'list_form_field_types',
+    description:
+      "Lists the field types a form's fields can have, as the form editor offers them: each one's type, what it is " +
+      'for, which of the common settings it takes, described once in settings (name, label, required, instructions, ' +
+      'width and conditions), and its options as Sorlo Forms schemas, such as the choices a select takes. Call it ' +
+      `before create_form and update_form. ${conditionsHelp} ${asData}`,
+    input: z.object({}),
+    run: async () => ({ data: { settings: baseInputSchemaFields(), fieldTypes: fieldTypesOf(inputs) } }),
+  }),
+
+  tool({
     name: 'list_media',
     description:
       "Lists the media library's files a page at a time, with filters and sorting: each file's id, name, MIME type, " +
@@ -1265,6 +1296,7 @@ export const tools = [
     }),
     run: async (context, input) => {
       const writes = writing(context)
+      await checkSentFields(input.fields)
       const checked = await checkForm(context.db, { ...input, fields: withIds(input.fields) })
       if (checked.report) throw refused(`It doesn't pass its checks:\n${messagesOf(checked.report)}`)
       if ('token' in writes) {
@@ -1316,6 +1348,8 @@ export const tools = [
             "person can change it, on its page in the admin, or the admin's assistant can propose the change.",
         )
       }
+      // Only the fields it sends, since a form saved in the admin had the field editor's checks there
+      if (sent.fields) await checkSentFields(sent.fields)
       const before = { name: form.name, label: form.label, fields: form.fields }
       const checked = await checkForm(
         context.db,
@@ -1608,19 +1642,11 @@ export const tools = [
       'what it is for, which of the common settings it takes, described once in settings (name, label, required, ' +
       'instructions, width and conditions), and its options as Sorlo Forms schemas, with the choices they take, such ' +
       'as the content types a relationship links to, by id. Also the shared groups, by id, which a type uses with a ' +
-      'shared field. Call it before create_content_type and update_content_type. A field shows only when its ' +
-      'conditions match: [{ "rules": [{ "field": "<a field beside it>", "operator": "equals", "value": "…" }] }] ' +
-      'matches when every rule in any one group does, with the operators equals, notEquals, contains, notContains, ' +
-      `startsWith, greaterThan, lessThan, empty and notEmpty. ${asData}`,
+      `shared field. Call it before create_content_type and update_content_type. ${conditionsHelp} ${asData}`,
     input: z.object({}),
     run: async (context) => {
       const editor = typeEditor(context)
-      const fieldTypes = Object.entries(palette(context.types, editor.groups)).flatMap(([type, input]) => {
-        const { schema, settings, options } = editorOf(input)
-        if (!schema.length) return []
-        const named = { name: input.name?.(), description: input.description?.(), category: input.category?.() }
-        return [{ type, ...named, settings: settings.map((setting) => setting.name), options }]
-      })
+      const fieldTypes = fieldTypesOf(palette(context.types, editor.groups))
       return { data: { settings: baseInputSchemaFields(), fieldTypes, groups: [...editor.groups.values()] } }
     },
     assistantOnly: true,

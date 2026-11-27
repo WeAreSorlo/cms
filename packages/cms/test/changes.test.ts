@@ -326,6 +326,19 @@ test('no tool publishes, unpublishes, archives or deletes, or touches types with
   const fields = [{ name: 'email', type: 'email', label: 'Email', required: true }]
   const form = await asToken(token, 'create_form', { label: 'Sign-ups', name: 'sign_ups', fields })
   expect(form.data).toMatchObject({ name: 'sign_ups', open: false })
+
+  // Fields the form editor wouldn't save are refused, saying what each takes
+  const size = { name: 'size', type: 'select', label: 'Size' }
+  const wrong = { ...size, choices: [], options: { choices: ['s'], colour: 'red' } }
+  expect((await asToken(token, 'create_form', { label: 'Sizes', name: 'sizes', fields: [wrong] })).error).toBe(
+    "It doesn't pass its checks:\n" +
+      'fields.size.choices: select fields take no choices.\n' +
+      'fields.size.options.colour: select fields take no colour option. They take choices, placeholder, multiple.\n' +
+      'fields.size.options.choices.0.value: This field is required.',
+  )
+  expect((await asToken(token, 'update_form', { id: form.data.id, fields: [size] })).error).toBe(
+    "It doesn't pass its checks:\nfields.size.options.choices: This field is required.",
+  )
   const submit = () =>
     app.request(`/v1/forms/${form.data.id}`, {
       method: 'POST',

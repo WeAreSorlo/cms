@@ -56,6 +56,7 @@ test('the tools say what each is for, and that content is data, and none reads s
     'list_versions',
     'get_version',
     'list_forms',
+    'list_form_field_types',
     'list_media',
     'get_media',
     'view_media',
@@ -124,6 +125,20 @@ test('list_content_types gives the types with their fields, or the ones named', 
   expect(await call('list_content_types', { names: ['docs', 'nope'] })).toEqual({
     error: "There's no content type named nope. The types are blog, docs, home, authors.",
   })
+})
+
+test("list_form_field_types gives core's inputs with their settings and options, which forms take", async () => {
+  const { data } = await reply('list_form_field_types')
+  expect(data.settings.map((setting: { name: string }) => setting.name)).toEqual(
+    expect.arrayContaining(['name', 'label', 'required']),
+  )
+  const select = data.fieldTypes.find((field: { type: string }) => field.type === 'select')
+  expect(select.options.map((option: { name: string }) => option.name)).toEqual(['choices', 'placeholder', 'multiple'])
+  // Not the CMS's fields, which link to content
+  const types = data.fieldTypes.map((field: { type: string }) => field.type)
+  expect(types).toEqual(expect.arrayContaining(['text', 'email', 'checkbox']))
+  expect(types).not.toEqual(expect.arrayContaining(['relationship']))
+  expect(types).not.toEqual(expect.arrayContaining(['media']))
 })
 
 let lamp: string
