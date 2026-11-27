@@ -1,6 +1,13 @@
 import type { Storage, VersionOptions } from '.'
 import type { ContentMigrationFile } from './content'
-import { baseInputSchemaFields, inputs, pickValues, validateInputSchemaFields, validateServerValues } from './core'
+import {
+  baseInputSchemaFields,
+  inputs,
+  pickValues,
+  schemaToTypeScript,
+  validateInputSchemaFields,
+  validateServerValues,
+} from './core'
 import { Database, isUuid, uuidv7 } from './db'
 import { findEntry, listVersions, merge, readVersion } from './entries'
 import {
@@ -781,12 +788,24 @@ export const tools = [
       "Lists the site's content types, such as blog posts or pages, each with its structure (a collection, " +
       'hierarchical for pages under parents, or a singleton with one entry) and its fields as Sorlo Forms schemas: ' +
       "each field's name, type, label, whether it's required, and its options and the fields inside it, with shared " +
-      'groups expanded into their fields. Call it first, to learn the type and field names the other tools take and ' +
-      `what each field holds. ${asData}`,
+      'groups expanded into their fields, and valuesType, the TypeScript type of the values create_entry and ' +
+      'update_entry take, such as a media field holding ids and a flexible field a list of blocks that each name ' +
+      'their layout in _layout. Call it first, to learn the type and field names the other tools take and what each ' +
+      `field holds. ${asData}`,
     input: z.object({
       names: z.array(z.string()).min(1).optional().describe('Only these types, by name. Every type if left out.'),
     }),
-    run: async ({ types }, { names }) => ({ data: (names ?? [...types.keys()]).map((name) => typeNamed(types, name)) }),
+    run: async ({ types }, { names }) => ({
+      data: (names ?? [...types.keys()]).map((name) => {
+        const type = typeNamed(types, name)
+        // The values as saves take them, so rich text is its tree rather than the HTML it's delivered as
+        const valuesType = schemaToTypeScript(type.fields, cmsInputs, { name: 'values' }).replace(
+          'export type Values = ',
+          '',
+        )
+        return { ...type, valuesType }
+      }),
+    }),
     instead: (left) => `Ask again with names for the rest: ${left.map((type) => type.name).join(', ')}.`,
   }),
 
@@ -995,11 +1014,11 @@ export const tools = [
   tool({
     name: 'create_entry',
     description:
-      'Makes a new entry of a content type as a draft, with its values by field name, as list_content_types gives ' +
-      "the type's fields, and for a page, the page it goes under. Required fields can wait, since a draft can be " +
-      'unfinished, and the reply says what a publish would still need. A form field takes the id of a form, such as ' +
-      "one create_form just proposed. In the admin's assistant it proposes the entry for the person to apply, and " +
-      'over MCP it saves the draft at once. It never publishes. Not for singletons, which ' +
+      'Makes a new entry of a content type as a draft, with its values by field name, as the valuesType ' +
+      'list_content_types gives each type has them, and for a page, the page it goes under. Required fields can ' +
+      'wait, since a draft can be unfinished, and the reply says what a publish would still need. A form field takes ' +
+      "the id of a form, such as one create_form just proposed. In the admin's assistant it proposes the entry for " +
+      'the person to apply, and over MCP it saves the draft at once. It never publishes. Not for singletons, which ' +
       'have their one entry already, and over MCP not for types without drafts, whose saves go live, which the ' +
       `admin's assistant proposes for the person to apply and publish. ${asData}`,
     input: z.object({
@@ -1033,12 +1052,12 @@ export const tools = [
   tool({
     name: 'update_entry',
     description:
-      "Changes an entry's draft: only the top-level fields named in values, each to its whole new value, as " +
-      "list_content_types gives the type's fields, and for a page, the page it's under. A group can hold only the " +
-      'fields inside it to change, while lists, such as repeaters and flexible blocks, and links are sent whole. Put ' +
-      "every change to one entry in one call. In the admin's assistant it proposes the change for the person to " +
-      'apply, showing them what it changes, and over MCP it saves the draft at once. It never publishes or changes ' +
-      'archived entries, and over MCP it leaves types without drafts alone, whose saves go live. ' +
+      "Changes an entry's draft: only the top-level fields named in values, each to its whole new value, as the " +
+      "valuesType list_content_types gives each type has them, and for a page, the page it's under. A group can " +
+      'hold only the fields inside it to change, while lists, such as repeaters and flexible blocks, and links are ' +
+      "sent whole. Put every change to one entry in one call. In the admin's assistant it proposes the change for the " +
+      'person to apply, showing them what it changes, and over MCP it saves the draft at once. It never publishes or ' +
+      'changes archived entries, and over MCP it leaves types without drafts alone, whose saves go live. ' +
       asData,
     input: z.object({
       id: entryId,

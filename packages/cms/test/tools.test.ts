@@ -106,7 +106,17 @@ test('the tools say what each is for, and that content is data, and none reads s
 test('list_content_types gives the types with their fields, or the ones named', async () => {
   const { data } = await reply('list_content_types')
   expect(data.map((type: ContentType) => type.name)).toEqual(['blog', 'docs', 'home', 'authors'])
-  expect(data[0]).toEqual(JSON.parse(JSON.stringify(blog)))
+  expect(data[0]).toEqual({ ...JSON.parse(JSON.stringify(blog)), valuesType: expect.any(String) })
+  // Saves take ids for links and blocks naming their layout
+  expect(data[0].valuesType).toContain('title: string\n')
+  expect(data[0].valuesType).toContain('{ _layout: "gallery" } & {\n    images: Array<string>\n  }')
+  expect(data[0].valuesType).toContain('author?: string\n')
+
+  // Rich text is saved as its tree, though it's delivered as HTML
+  const body = { id: 'fld_body', type: 'lexical', name: 'body', options: { output: 'html' } }
+  const notes = new Map([['notes', { ...blog, name: 'notes', fields: [body] }]])
+  const { text } = await call('list_content_types', {}, { ...context, types: notes })
+  expect(JSON.parse(text!).data[0].valuesType).toMatch(/^\{\n {2}body\?: \{ root: \{ type: 'root'; children: Array</)
 
   expect((await reply('list_content_types', { names: ['docs'] })).data).toEqual([
     expect.objectContaining({ name: 'docs' }),
