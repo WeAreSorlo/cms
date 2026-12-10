@@ -384,6 +384,53 @@ const everyInput = (state: string): Array<FieldSchema> =>
     options: options[type],
   }))
 
+// Core's lists with items in them: a repeater each way, a matrix, a flexible field with two layouts, and a schema
+// builder whose fields take half the width or show conditionally
+const listSamples: Array<FieldSchema> = [
+  { type: 'repeater', name: 'links', label: 'Repeater', options: { fields: children } },
+  { type: 'repeater', name: 'stats', label: 'Horizontal repeater', options: { direction: 'x', fields: children } },
+  { type: 'matrix', name: 'grid', label: 'Matrix', options: { fields: children, minimumColumns: 1 } },
+  {
+    type: 'flexible',
+    name: 'blocks',
+    label: 'Flexible content',
+    options: {
+      layouts: [
+        { name: 'pair', label: 'Pair', fields: children },
+        { name: 'note', label: 'Note', fields: [{ type: 'textarea', name: 'text', label: 'Text' }] },
+      ],
+    },
+  },
+  { type: 'schemabuilder', name: 'fields', label: 'Schema builder' },
+]
+const listValues = {
+  links: [{ title: 'Shop now', count: 3 }, { title: 'Terms' }],
+  stats: [
+    { title: 'Visitors', count: 1200 },
+    { title: 'Sign-ups', count: 87 },
+    { title: 'Orders', count: 12 },
+  ],
+  grid: [
+    [{ title: 'A1' }, { title: 'B1' }],
+    [{ title: 'A2' }, { title: 'B2' }],
+  ],
+  blocks: [
+    { _layout: 'pair', title: 'Spring sale', count: 2 },
+    { _layout: 'note', text: 'Ends on Friday.' },
+  ],
+  fields: [
+    { id: 'fld_title', type: 'text', name: 'title', label: 'Title', required: true, width: 50 },
+    { id: 'fld_slug', type: 'identifier', name: 'slug', label: 'Slug', width: 50, options: { source: 'title' } },
+    {
+      id: 'fld_note',
+      type: 'textarea',
+      name: 'note',
+      label: 'Note',
+      conditions: [{ rules: [{ field: 'title', operator: 'notEquals', value: '' }] }],
+    },
+  ],
+}
+
 const stateSchema: Array<FieldSchema> = [
   {
     type: 'radio',
@@ -1865,6 +1912,9 @@ export default function Design() {
         </button>
       </div>
       <Form key={state} ref={form} schema={schema} />
+
+      <h2>Core's lists</h2>
+      <Form schema={listSamples} values={listValues} />
 
       <h2>Pickers</h2>
       <Form key={`pickers ${state}`} schema={pickerSchema} inputs={pickerInputs} />

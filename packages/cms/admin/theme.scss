@@ -183,6 +183,32 @@
   --sorlo-button-danger-border-color: var(--sorlo-color-border);
   --sorlo-button-danger-color-hover: var(--cms-on-danger);
   --sorlo-button-danger-background-hover: var(--cms-danger);
+  --sorlo-button-quiet-background: var(--cms-subtle);
+  --sorlo-button-quiet-background-hover: var(--cms-rule);
+
+  /* Lists: compact rows on decorative rules, with actions that show on hover */
+  --sorlo-item-background: var(--cms-surface);
+  --sorlo-item-border: var(--sorlo-size-px) solid var(--cms-rule);
+  --sorlo-item-border-radius: var(--sorlo-size-1);
+  --sorlo-item-padding: var(--sorlo-size-1);
+  --sorlo-item-body-padding: var(--sorlo-size-2) 0.625rem;
+  --sorlo-item-gap: 0.375rem;
+  --sorlo-code-font-family: var(--cms-font-mono);
+
+  // The dashed edge is decorative, halfway between a rule and a control's border
+  --sorlo-add-border: var(--sorlo-size-px) dashed color-mix(in srgb, var(--cms-border) 45%, var(--cms-surface));
+  --sorlo-add-border-radius: 0.375rem;
+  --sorlo-add-padding: 0.875rem;
+
+  --sorlo-icon-button-size: var(--cms-control);
+  --sorlo-icon-button-color: inherit;
+  --sorlo-icon-button-color-danger: var(--cms-danger);
+  --sorlo-icon-button-border-color-hover: var(--cms-rule);
+  --sorlo-icon-button-shadow-hover: var(--cms-shadow-1);
+
+  --sorlo-badge-font-size: var(--cms-text-xs);
+  --sorlo-badge-color: var(--cms-muted);
+  --sorlo-badge-background: var(--cms-subtle);
 
   --sorlo-messages-font-family: inherit;
   --sorlo-messages-font-size: var(--cms-text-sm);
@@ -201,7 +227,7 @@
   --sorlo-matrix-cell-padding: var(--sorlo-size-1);
   --sorlo-matrix-border: var(--sorlo-size-px) solid var(--cms-rule);
   --sorlo-matrix-header-background: var(--sorlo-color-background-subtle);
-  --sorlo-matrix-header-color: inherit;
+  --sorlo-matrix-header-color: var(--cms-muted);
 
   --sorlo-modal-color: var(--sorlo-color-base);
   --sorlo-modal-background: var(--sorlo-color-background);
