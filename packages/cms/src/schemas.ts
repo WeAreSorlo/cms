@@ -388,7 +388,13 @@ export function automationSchema(
         "Runs when any group has all of its rules matching, each testing the event's data. With no rules, every event it's triggered by runs it.",
       options: { ...conditions.options, fieldChoices },
     },
-    { name: 'actions', label: 'Then', type: 'flexible', required: true, options: { layouts: actionLayouts } },
+    {
+      name: 'actions',
+      label: 'Then',
+      type: 'flexible',
+      required: true,
+      options: { layouts: actionLayouts, addLabel: 'Add action' },
+    },
   ]
 }
 

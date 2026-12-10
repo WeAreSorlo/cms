@@ -4,6 +4,7 @@ import { useBeside } from './chat'
 import { fieldChoicesOf, filterOf, whereOf } from './lists'
 import {
   Badge,
+  Chips,
   DialogClose,
   EmptyState,
   ListFilters,
@@ -46,24 +47,16 @@ export interface Media {
   createdAt: string
 }
 
-// A search on names, and each type a condition on the file's mime
+// A search on names, and chips for the kinds of file, each a condition on the file's mime
 const searchSchema: Array<FieldSchema> = [
-  { name: 'search', label: 'Search', type: 'text', width: 50, options: { placeholder: 'Name' } },
-  {
-    name: 'type',
-    label: 'Type',
-    type: 'select',
-    width: 50,
-    options: {
-      placeholder: 'All types',
-      choices: [
-        { value: 'image/', label: 'Images' },
-        { value: 'video/', label: 'Video' },
-        { value: 'audio/', label: 'Audio' },
-        { value: 'application/', label: 'Documents' },
-      ],
-    },
-  },
+  { name: 'search', label: 'Search', type: 'text', options: { placeholder: 'Search by name' } },
+]
+const kinds = [
+  { value: '', label: 'All' },
+  { value: 'image/', label: 'Images' },
+  { value: 'video/', label: 'Video' },
+  { value: 'audio/', label: 'Audio' },
+  { value: 'application/', label: 'Documents' },
 ]
 
 // What a filter's rules can test of a file, by the names the list API gives them
@@ -81,8 +74,6 @@ const mediaFields = new Map(
   ).map((field) => [field.name, field]),
 )
 const mediaChoices = fieldChoicesOf(mediaFields)
-// A picker for a field that takes some types has nothing to filter by type
-const nameSchema = searchSchema.filter((field) => field.name !== 'type')
 
 const isImage = (media: { mime: string }) => media.mime.startsWith('image/')
 const extension = (media: { name: string }) => media.name.split('.').pop()!.toUpperCase()
@@ -302,15 +293,29 @@ export function MediaLibrary({ pick, query }: { pick?: Pick; query?: string }) {
     </button>
   )
 
+  // A picker for a field that takes some types has nothing to filter by type
   const filterForms = (
     <ListFilters
       list={filters}
-      schema={pick?.types?.length ? nameSchema : searchSchema}
+      schema={searchSchema}
       fieldChoices={mediaChoices}
       count={list?.pagination.total}
       noun={['file', 'files']}
       left={left}
-    />
+    >
+      {!pick?.types?.length && (
+        <Chips
+          label='Type'
+          choices={kinds}
+          value={type ?? ''}
+          onChange={(kind) => {
+            const next = new URLSearchParams(filters.params)
+            next.set('type', kind)
+            filters.write(next)
+          }}
+        />
+      )}
+    </ListFilters>
   )
 
   return (
@@ -318,7 +323,7 @@ export function MediaLibrary({ pick, query }: { pick?: Pick; query?: string }) {
       {pick ? (
         <>
           <div className='cms-toolbar'>{uploadButton}</div>
-          {filterForms}
+          <div className='cms-search'>{filterForms}</div>
         </>
       ) : (
         <>

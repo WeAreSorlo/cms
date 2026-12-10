@@ -14,8 +14,8 @@ export function contrast(a: string, b: string) {
 const surfaces = ['--cms-page', '--cms-surface', '--cms-subtle']
 const texts = ['--cms-text', '--cms-muted', '--cms-accent-strong', '--cms-danger', '--cms-success', '--cms-warning']
 
-// The theme's colour pairs and the ratio each needs in both modes: 4.5:1 for text, and 3:1 for the edges of controls.
-// test/theme.test.ts checks them, and the reference page shows them.
+// The theme's text pairs and the 4.5:1 each needs in both modes, which test/theme.test.ts checks and the reference page
+// shows. Controls' edges are light, as the user chose over 3:1, so their labels and focus rings mark them.
 export const pairs: Array<[foreground: string, background: string, minimum: number]> = [
   ...texts.flatMap((text) => surfaces.map((surface): [string, string, number] => [text, surface, 4.5])),
   ['--cms-text', '--cms-accent-tint', 4.5],
@@ -27,6 +27,4 @@ export const pairs: Array<[foreground: string, background: string, minimum: numb
     ['--cms-text', `--cms-${tone}-tint`, 4.5],
     [`--cms-${tone}`, `--cms-${tone}-tint`, 4.5],
   ]),
-  ['--cms-border', '--cms-page', 3],
-  ['--cms-border', '--cms-surface', 3],
 ]

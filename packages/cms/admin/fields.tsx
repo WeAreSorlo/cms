@@ -1,11 +1,11 @@
 import { form, holdsOne, idsOf, media, relationship, relationshipOptions, shared, sharedOptions } from '../src/fields'
 import { ContentType, Entry, GroupsContext, TypesContext, api, errorMessage, pluginInputs, titleOf } from './api'
 import { Media, MediaLibrary, Thumbnail } from './media'
-import { Badge, Dialog, EmptyState, IconButton, Loading, Notice, TypeIcon } from './ui'
+import { Badge, Chips, Dialog, EmptyState, IconButton, Loading, Notice, TypeIcon } from './ui'
 import { type PickedEntry, type PickedFile, type Pickers, PickersContext, lexical } from '@sorlo/field-lexical'
 import { markdown } from '@sorlo/field-markdown'
 import Form, { FieldSchema, Input, inputs, useFieldContext } from '@sorlo/forms'
-import { CircleAlert, Search, X } from 'lucide-react'
+import { CircleAlert, Plus, Search, X } from 'lucide-react'
 import { type ReactNode, Suspense, lazy, useContext, useEffect, useMemo, useRef, useState } from 'react'
 
 // After a pick or a removal, focus goes back to the picker's Choose button, or once the field is full and Choose has
@@ -112,6 +112,43 @@ export function useLinkNames(entries: Array<string>, files: Array<string>, forms
   return names
 }
 
+// Choose, in a dashed area as a list's add button is, which is also what an empty field shows, or Change beside what a
+// field of one holds. Named by its text and the field's label, such as Choose Author, since the label alone hides what
+// it does.
+function ChooseButton({
+  id,
+  aria,
+  labelId,
+  change,
+  onClick,
+}: {
+  id: string
+  aria: Record<string, any>
+  labelId: string
+  change: boolean
+  onClick: () => void
+}) {
+  const button = (
+    <button
+      id={id}
+      {...aria}
+      aria-labelledby={`${id} ${labelId}`}
+      type='button'
+      className={change ? 'sorlo-button' : 'sorlo-button sorlo-button--quiet'}
+      onClick={onClick}
+    >
+      {change ? (
+        'Change'
+      ) : (
+        <>
+          <Plus /> Choose
+        </>
+      )}
+    </button>
+  )
+  return change ? button : <div className='cms-add'>{button}</div>
+}
+
 // A relationship field: the entries it links to, and a dialog that searches the types it takes for more
 function RelationshipPicker() {
   const { id, labelId, aria, label, options } = useFieldContext()
@@ -137,30 +174,31 @@ function RelationshipPicker() {
     <div ref={links.area} className='sorlo-input__relationship cms-picker'>
       {links.ids.length > 0 && (
         <ul className='cms-picked'>
-          {links.ids.map((linked) => (
-            <li key={linked}>
-              <span>{title(linked)}</span>
-              {!links.locked && (
-                <IconButton label={`Remove ${title(linked)}`} onClick={() => links.remove(linked)}>
-                  <X />
-                </IconButton>
-              )}
-            </li>
-          ))}
+          {links.ids.map((linked) => {
+            const type = links.records[linked] && types.get(links.records[linked]!.type)
+            return (
+              <li key={linked}>
+                {type && <TypeIcon name={type.icon} />}
+                <span>{title(linked)}</span>
+                {type && <span className='cms-picked__meta'>{type.singular || type.label}</span>}
+                {!links.locked && (
+                  <IconButton label={`Remove ${title(linked)}`} onClick={() => links.remove(linked)}>
+                    <X />
+                  </IconButton>
+                )}
+              </li>
+            )
+          })}
         </ul>
       )}
       {!links.locked && links.canAdd && (
-        <button
+        <ChooseButton
           id={id}
-          {...aria}
-          // Named by its text and the field's label, such as Change Author, since the label alone hides what it does
-          aria-labelledby={`${id} ${labelId}`}
-          type='button'
-          className='sorlo-button'
+          aria={aria}
+          labelId={labelId}
+          change={links.one && !!links.ids.length}
           onClick={() => setOpen(true)}
-        >
-          {links.one && links.ids.length ? 'Change' : 'Choose'}
-        </button>
+        />
       )}
       {open && (
         <Dialog title={`Choose ${label ? label.toLowerCase() : 'an entry'}`} onClose={() => setOpen(false)}>
@@ -175,7 +213,12 @@ function RelationshipPicker() {
   )
 }
 
-// Entries of some types, newest first, searched by their titles
+// A picker's search, whose label the placeholder stands in for on screen
+const entrySearchSchema: Array<FieldSchema> = [
+  { name: 'search', label: 'Search', type: 'text', options: { placeholder: 'Search by title' } },
+]
+
+// Entries of some types, newest first, searched by their titles, one type at a time
 function EntrySearch({
   types,
   chosen,
@@ -186,21 +229,10 @@ function EntrySearch({
   onPick: (entry: Entry) => void
 }) {
   const [query, setQuery] = useState<Record<string, any>>({})
-  // What the form starts from, kept the same object, since the form takes up a new one and drops what was typed
-  const [shown] = useState({ type: types[0]?.name })
+  const [typeName, setTypeName] = useState(types[0]?.name)
   const [found, setFound] = useState<Array<Entry>>()
   const [error, setError] = useState('')
-  const type = types.find((type) => type.name === query.type) ?? types[0]
-
-  const schema = useMemo<Array<FieldSchema>>(() => {
-    const choices = types.map((type) => ({ value: type.name, label: type.label }))
-    const search: FieldSchema = { name: 'search', label: 'Search', type: 'text', options: { placeholder: 'Title' } }
-    if (types.length < 2) return [search]
-    return [
-      { name: 'type', label: 'Type', type: 'select', width: 50, options: { choices } },
-      { ...search, width: 50 },
-    ]
-  }, [types])
+  const type = types.find((type) => type.name === typeName) ?? types[0]
 
   useEffect(() => {
     if (!type) return
@@ -221,7 +253,17 @@ function EntrySearch({
   if (!type) return <Notice>There are no content types this field can link to.</Notice>
   return (
     <>
-      <Form schema={schema} values={shown} onValuesChange={setQuery} />
+      <div className='cms-search'>
+        <Form schema={entrySearchSchema} onValuesChange={setQuery} />
+        {types.length > 1 && (
+          <Chips
+            label='Type'
+            choices={types.map((each) => ({ value: each.name, label: each.label }))}
+            value={type.name}
+            onChange={setTypeName}
+          />
+        )}
+      </div>
       {error && <Notice tone='danger'>{error}</Notice>}
       {!found && !error && <Loading />}
       {found?.length === 0 && (
@@ -279,16 +321,13 @@ function MediaPicker() {
         </ul>
       )}
       {!links.locked && links.canAdd && (
-        <button
+        <ChooseButton
           id={id}
-          {...aria}
-          aria-labelledby={`${id} ${labelId}`}
-          type='button'
-          className='sorlo-button'
+          aria={aria}
+          labelId={labelId}
+          change={links.one && !!links.ids.length}
           onClick={() => setOpen(true)}
-        >
-          {links.one && links.ids.length ? 'Change' : 'Choose'}
-        </button>
+        />
       )}
       {open && (
         <Dialog title={`Choose ${label ? label.toLowerCase() : 'a file'}`} onClose={() => setOpen(false)}>
@@ -334,16 +373,7 @@ function IconPicker() {
         </ul>
       )}
       {!readonly && !disabled && (
-        <button
-          id={id}
-          {...aria}
-          aria-labelledby={`${id} ${labelId}`}
-          type='button'
-          className='sorlo-button'
-          onClick={() => setOpen(true)}
-        >
-          {value ? 'Change' : 'Choose'}
-        </button>
+        <ChooseButton id={id} aria={aria} labelId={labelId} change={!!value} onClick={() => setOpen(true)} />
       )}
       {open && (
         <Dialog title={`Choose ${label ? label.toLowerCase() : 'an icon'}`} onClose={() => setOpen(false)}>

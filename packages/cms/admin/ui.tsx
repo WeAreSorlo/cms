@@ -272,6 +272,7 @@ export function ListFilters({
   count,
   noun,
   left,
+  children,
 }: {
   list: ReturnType<typeof useListQuery>
   // The search's fields, named as the query's keys, such as search. The same array from render to render, since a new
@@ -283,6 +284,8 @@ export function ListFilters({
   noun: [one: string, many: string]
   // How many rules the list leaves out, since it can't filter with them
   left: number
+  // Shown under the search, such as a list's type chips
+  children?: ReactNode
 }) {
   const id = useId()
   const area = useRef<HTMLDivElement>(null)
@@ -327,6 +330,7 @@ export function ListFilters({
   return (
     <div ref={area} className='cms-filters'>
       <Form schema={schema} values={searchValues} onValuesChange={change} />
+      {children}
       <button
         type='button'
         className='sorlo-button'
@@ -487,6 +491,38 @@ export const DialogClose = () => (
   </IconButton>
 )
 
+// Buttons that choose one of a few values, such as the types a picker searches, the chosen one pressed
+export function Chips<T extends string>({
+  label,
+  choices,
+  value,
+  onChange,
+}: {
+  label: string
+  choices: Array<{ value: T; label: string }>
+  value: T
+  onChange: (value: T) => void
+}) {
+  return (
+    <div className='cms-chips' role='group' aria-label={label}>
+      {choices.map((choice) => (
+        <button
+          key={choice.value}
+          type='button'
+          className='cms-chip'
+          aria-pressed={choice.value === value}
+          onClick={() => onChange(choice.value)}
+        >
+          {choice.label}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+// A picker's search takes focus as its dialog opens, rather than the close button before it
+const focusSearch = () => [...document.querySelectorAll<HTMLElement>('dialog[open] .cms-search input')].at(-1)?.focus()
+
 // A dialog outside whatever opens it, since it may hold a form of its own inside another. The theme on <html> still
 // reaches it.
 export const Dialog = ({
@@ -501,7 +537,14 @@ export const Dialog = ({
   children: ReactNode
 }) =>
   createPortal(
-    <Modal open header={<h2>{title}</h2>} footer={footer} closeButton={<DialogClose />} onClose={onClose}>
+    <Modal
+      open
+      header={<h2>{title}</h2>}
+      footer={footer}
+      closeButton={<DialogClose />}
+      onOpen={focusSearch}
+      onClose={onClose}
+    >
       {children}
     </Modal>,
     document.body,

@@ -64,6 +64,7 @@ import {
   CircleAlert,
   ExternalLink,
   Plus,
+  RotateCcw,
   SearchX,
   Sheet,
   Trash2,
@@ -695,16 +696,18 @@ export function EntryList({ type, archived = false, query }: { type: ContentType
                   )}
                   {ordered && (
                     <td>
-                      <IconButton label='Move up' disabled={index === 0} onClick={() => move(entry, index - 1)}>
-                        <ArrowUp />
-                      </IconButton>
-                      <IconButton
-                        label='Move down'
-                        disabled={index === siblings - 1}
-                        onClick={() => move(entry, index + 1)}
-                      >
-                        <ArrowDown />
-                      </IconButton>
+                      <span className='cms-row-actions'>
+                        <IconButton label='Move up' disabled={index === 0} onClick={() => move(entry, index - 1)}>
+                          <ArrowUp />
+                        </IconButton>
+                        <IconButton
+                          label='Move down'
+                          disabled={index === siblings - 1}
+                          onClick={() => move(entry, index + 1)}
+                        >
+                          <ArrowDown />
+                        </IconButton>
+                      </span>
                     </td>
                   )}
                 </tr>
@@ -788,14 +791,11 @@ export function Versions({
               )}
             </div>
             {version !== current && !entry.archivedAt && (
-              <button
-                type='button'
-                className='sorlo-button'
-                aria-label={`Restore version ${version.number}`}
-                onClick={() => onRestore(version)}
-              >
-                Restore
-              </button>
+              <span className='cms-row-actions'>
+                <IconButton label={`Restore version ${version.number}`} onClick={() => onRestore(version)}>
+                  <RotateCcw />
+                </IconButton>
+              </span>
             )}
           </li>
         ))}

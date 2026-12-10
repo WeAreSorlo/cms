@@ -1414,12 +1414,7 @@ export default function Design() {
                 <td>
                   <span
                     className='cms-design__sample'
-                    style={{
-                      color: `var(${foreground})`,
-                      background: `var(${background})`,
-                      // The 3:1 pairs are edges, so they show as one
-                      borderColor: minimum < 4.5 ? `var(${foreground})` : 'transparent',
-                    }}
+                    style={{ color: `var(${foreground})`, background: `var(${background})` }}
                   >
                     Aa
                   </span>

@@ -11,7 +11,7 @@
   --cms-surface: #16191f;
   --cms-subtle: #1f232b;
   --cms-rule: #2a2f38;
-  --cms-border: #767e8a;
+  --cms-border: #3a404b;
   --cms-text: #e5e7eb;
   --cms-muted: #9ca3af;
   --cms-on-accent: #0f1115;
@@ -37,7 +37,7 @@
   --cms-surface: #ffffff;
   --cms-subtle: #f3f4f6;
   --cms-rule: #e5e7eb;
-  --cms-border: #858d98;
+  --cms-border: #cbd0d7;
   --cms-text: #111827;
   --cms-muted: #5b6472;
   --cms-accent: #bfff00;
@@ -165,13 +165,15 @@
   --sorlo-button-font-size: var(--cms-text-base);
   --sorlo-button-font-weight: var(--sorlo-font-weight-normal);
   --sorlo-button-line-height: var(--cms-leading-base);
+  // Buttons sit on the surface with a decorative edge and a soft shadow, as the lists' controls do
   --sorlo-button-color: inherit;
-  --sorlo-button-background: var(--sorlo-color-background-subtle);
-  --sorlo-button-border: var(--sorlo-size-px) solid var(--sorlo-color-border);
+  --sorlo-button-background: var(--cms-surface);
+  --sorlo-button-border: var(--sorlo-size-px) solid var(--cms-rule);
   --sorlo-button-border-radius: var(--sorlo-size-1);
   --sorlo-button-padding: 0.1875rem var(--sorlo-size-2);
+  --sorlo-button-shadow: var(--cms-shadow-1);
   --sorlo-button-color-hover: inherit;
-  --sorlo-button-background-hover: var(--cms-rule);
+  --sorlo-button-background-hover: var(--cms-subtle);
 
   --sorlo-button-primary-color: var(--cms-on-accent);
   --sorlo-button-primary-background: var(--cms-accent);
@@ -180,7 +182,7 @@
   --sorlo-button-primary-background-hover: var(--cms-accent-hover);
   --sorlo-button-danger-color: var(--cms-danger);
   --sorlo-button-danger-background: var(--sorlo-button-background);
-  --sorlo-button-danger-border-color: var(--sorlo-color-border);
+  --sorlo-button-danger-border-color: var(--cms-rule);
   --sorlo-button-danger-color-hover: var(--cms-on-danger);
   --sorlo-button-danger-background-hover: var(--cms-danger);
   --sorlo-button-quiet-background: var(--cms-subtle);
@@ -195,8 +197,7 @@
   --sorlo-item-gap: 0.375rem;
   --sorlo-code-font-family: var(--cms-font-mono);
 
-  // The dashed edge is decorative, halfway between a rule and a control's border
-  --sorlo-add-border: var(--sorlo-size-px) dashed color-mix(in srgb, var(--cms-border) 45%, var(--cms-surface));
+  --sorlo-add-border: var(--sorlo-size-px) dashed var(--cms-border);
   --sorlo-add-border-radius: 0.375rem;
   --sorlo-add-padding: 0.875rem;
 

@@ -667,13 +667,91 @@ a.sorlo-button {
   border: var(--sorlo-size-px) solid transparent;
   border-radius: var(--sorlo-size-1);
 
+  // An edge and a shadow on hover, as core's icon buttons have
   &:hover:not(:disabled) {
-    background: var(--cms-subtle);
+    border-color: var(--sorlo-icon-button-border-color-hover);
+    box-shadow: var(--sorlo-icon-button-shadow-hover);
   }
 
   &:disabled {
     cursor: not-allowed;
     opacity: var(--sorlo-disabled-opacity);
+  }
+}
+
+// A list's add button in a dashed area, as core's lists have, which is also what an empty list shows
+.cms-add {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--sorlo-size-1);
+  padding: var(--sorlo-add-padding);
+  border: var(--sorlo-add-border);
+  border-radius: var(--sorlo-add-border-radius);
+}
+
+// Choices of one value, such as the types a picker searches, as core's field picker has
+.cms-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sorlo-size-1);
+}
+
+.cms-chip {
+  padding: 0.125rem 0.625rem;
+  font: inherit;
+  font-size: var(--cms-text-xs);
+  line-height: var(--cms-leading-xs);
+  color: inherit;
+  cursor: pointer;
+  background: transparent;
+  border: var(--sorlo-item-border);
+  border-radius: var(--cms-radius-pill);
+
+  &:hover {
+    background: var(--cms-subtle);
+  }
+
+  &[aria-pressed='true'] {
+    color: var(--cms-on-accent);
+    background: var(--cms-accent);
+    border-color: var(--cms-accent);
+  }
+}
+
+// A picker dialog's search, named by its label for screen readers, which its placeholder stands in for on screen
+.cms-search {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sorlo-size-2);
+
+  .sorlo-field:has(input[type='text']) > .sorlo-meta {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    white-space: nowrap;
+    clip-path: inset(50%);
+  }
+}
+
+// Where a pointer can hover, a row's actions show once it's hovered or focused within, as core's rows' do
+@media (hover: hover) {
+  .cms-table tbody tr,
+  .cms-versions li,
+  .cms-picked li {
+    .cms-row-actions,
+    > .cms-icon-button {
+      opacity: 0;
+    }
+
+    &:hover,
+    &:focus-within {
+      .cms-row-actions,
+      > .cms-icon-button {
+        opacity: 1;
+      }
+    }
   }
 }
 
@@ -745,12 +823,12 @@ a.sorlo-button {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: var(--sorlo-size-3);
-  padding: var(--cms-size-8) var(--sorlo-size-4);
+  gap: var(--sorlo-size-2);
+  padding: var(--cms-size-6) var(--sorlo-size-4);
   color: var(--cms-muted);
   text-align: center;
-  border: var(--sorlo-size-px) dashed var(--cms-rule);
-  border-radius: var(--sorlo-size-2);
+  border: var(--sorlo-add-border);
+  border-radius: var(--sorlo-add-border-radius);
 
   p {
     margin: 0;
@@ -1792,11 +1870,11 @@ a.sorlo-button {
   }
 }
 
-// Each version and its badges over who saved it and when, with Restore beside them
+// Each version and its badges over who saved it and when, with Restore beside them, as a compact row
 .cms-versions {
   display: flex;
   flex-direction: column;
-  gap: var(--sorlo-size-2);
+  gap: var(--sorlo-item-gap);
   margin: 0 0 var(--sorlo-size-2);
   padding: 0;
   list-style: none;
@@ -1805,6 +1883,10 @@ a.sorlo-button {
     display: flex;
     align-items: center;
     gap: var(--sorlo-size-2);
+    padding: var(--sorlo-item-padding) var(--sorlo-item-padding) var(--sorlo-item-padding) var(--sorlo-size-2);
+    background: var(--sorlo-item-background);
+    border: var(--sorlo-item-border);
+    border-radius: var(--sorlo-item-border-radius);
 
     > div {
       flex: 1;
@@ -2118,18 +2200,24 @@ a.sorlo-button {
   gap: var(--sorlo-size-2);
 }
 
-// A relationship or media field: what it holds, each removable, and the button that chooses more
+// A relationship or media field: what it holds, each removable, and the button that chooses more, in a dashed area
+// across the field, or Change after what a field of one holds
 .cms-picker {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--sorlo-size-2);
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sorlo-item-gap);
+
+  > .cms-picked,
+  > .cms-add {
+    align-self: stretch;
+  }
 }
 
 .cms-picked {
   display: flex;
   flex-direction: column;
-  gap: var(--sorlo-size-1);
+  gap: var(--sorlo-item-gap);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -2159,6 +2247,18 @@ a.sorlo-button {
   [data-failed] > .cms-picked__icon {
     color: var(--cms-danger);
   }
+
+  // The Remove after what it names, at the row's end
+  li > .cms-icon-button {
+    margin-left: auto;
+  }
+}
+
+// A linked entry's type, after its title
+.cms-picked__meta {
+  font-size: var(--cms-text-sm);
+  line-height: var(--cms-leading-sm);
+  color: var(--cms-muted);
 }
 
 // An icon in a thumbnail's place, such as for a file still going up or one that's been deleted
@@ -2183,9 +2283,10 @@ a.sorlo-button {
 .cms-pick-list {
   margin: var(--sorlo-size-3) 0 0;
   padding: 0;
+  overflow: hidden;
   list-style: none;
-  border: var(--sorlo-size-px) solid var(--cms-rule);
-  border-radius: var(--sorlo-size-2);
+  border: var(--sorlo-item-border);
+  border-radius: var(--sorlo-item-border-radius);
 
   button {
     display: flex;
@@ -2244,8 +2345,8 @@ a.sorlo-button {
     border-radius: var(--sorlo-size-1);
 
     &:hover {
-      background: var(--cms-subtle);
       border-color: var(--cms-border);
+      box-shadow: var(--sorlo-icon-button-shadow-hover);
     }
 
     // The icon the field holds
