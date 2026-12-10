@@ -353,7 +353,7 @@ export function UserList({ me }: { me: string }) {
   )
 
   return (
-    <div className='cms-page'>
+    <>
       <PageHeader title='Users' />
       <Panel
         label='Users'
@@ -374,7 +374,7 @@ export function UserList({ me }: { me: string }) {
           <InvitesTable invites={invites} onDelete={deleteInvite} />
         </>
       )}
-    </div>
+    </>
   )
 }
 
@@ -480,7 +480,7 @@ export function RemovedUsers() {
   }, [])
 
   return (
-    <div className='cms-page'>
+    <>
       <PageHeader back={{ href: '#/users', label: 'Users' }} title='Removed users' />
       <p>
         They can't sign in, and what they made and saved keeps their name. Inviting someone's address again brings their
@@ -513,7 +513,7 @@ export function RemovedUsers() {
           </table>
         </div>
       )}
-    </div>
+    </>
   )
 }
 

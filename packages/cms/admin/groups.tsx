@@ -43,7 +43,7 @@ export function GroupList({ groups, editable }: { groups: Map<string, SharedGrou
   )
 
   return (
-    <div className='cms-page'>
+    <>
       <PageHeader title='Shared groups' />
       <Panel label='Shared groups' actions={newGroup} />
       {!editable && <Notice>{readOnly}</Notice>}
@@ -86,7 +86,7 @@ export function GroupList({ groups, editable }: { groups: Map<string, SharedGrou
           </table>
         </div>
       )}
-    </div>
+    </>
   )
 }
 

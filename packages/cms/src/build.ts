@@ -30,10 +30,12 @@ const page = `<!doctype html>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Sorlo</title>
     <script>
-      // The theme switch's choice of light or dark, set before the first paint. Without one, the OS decides
+      // The account menu's display settings, set before the first paint. Without them, the OS and pointer decide
       try {
-        const theme = localStorage.getItem('sorlo-theme')
-        if (theme) document.documentElement.dataset.theme = theme
+        for (const name of ['theme', 'density']) {
+          const value = localStorage.getItem('sorlo-' + name)
+          if (value) document.documentElement.dataset[name] = value
+        }
       } catch {}
     </script>
   </head>

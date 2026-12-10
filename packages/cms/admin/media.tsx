@@ -319,7 +319,7 @@ export function MediaLibrary({ pick, query }: { pick?: Pick; query?: string }) {
   )
 
   return (
-    <div className={pick ? undefined : 'cms-page'}>
+    <>
       {pick ? (
         <>
           <div className='cms-toolbar'>{uploadButton}</div>
@@ -402,7 +402,7 @@ export function MediaLibrary({ pick, query }: { pick?: Pick; query?: string }) {
       {!!list?.pagination.total && <Pages pagination={list.pagination} onPage={setPage} />}
 
       {editing && <MediaEditor key={editing.id} media={editing} onClose={reload} />}
-    </div>
+    </>
   )
 }
 

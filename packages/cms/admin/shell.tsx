@@ -10,7 +10,7 @@ import {
 } from './api'
 import { AssistantContext, useAssistantState } from './chat'
 import { MigrationsContext, ShellMigrationsNotice, useMigrations } from './migrations'
-import { Confirmer, PanelSlot, ThemeSwitch, Toaster, TypeIcon } from './ui'
+import { Confirmer, DisplaySettings, PanelSlot, Toaster, TypeIcon } from './ui'
 import {
   Blocks,
   ChevronsUpDown,
@@ -213,7 +213,7 @@ export function AccountMenu({
           </li>
         )}
       </ul>
-      <ThemeSwitch />
+      <DisplaySettings />
       <button type='button' className='cms-account-menu__sign-out' onClick={onSignOut}>
         <LogOut /> Sign out
       </button>

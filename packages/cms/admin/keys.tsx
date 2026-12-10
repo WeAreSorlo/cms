@@ -47,7 +47,7 @@ export function KeyList() {
   )
 
   return (
-    <div className='cms-page'>
+    <>
       <PageHeader title='API keys' />
       <Panel label='API keys' actions={newKey} />
       <p>Every key reads published content and media through the delivery API, and its permissions let it do more.</p>
@@ -94,7 +94,7 @@ export function KeyList() {
           </table>
         </div>
       )}
-    </div>
+    </>
   )
 }
 

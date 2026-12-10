@@ -126,7 +126,6 @@ pre {
   > main {
     grid-column: 2;
     min-width: 0;
-    max-width: var(--cms-column);
     padding: var(--sorlo-size-2) var(--sorlo-size-4) var(--cms-size-6);
 
     // Focus lands here from the skip link only when a page has no heading
@@ -295,7 +294,7 @@ pre {
 
   // Level with the links' text
   > p,
-  > .cms-theme {
+  > .cms-display {
     padding-inline: calc(2 * var(--sorlo-size-2) + var(--sorlo-size-px));
   }
 
@@ -346,16 +345,21 @@ pre {
   }
 }
 
-// Theme, beside the three icons that choose it. The one chosen is in lime, as the nav's current item is, with a ring
-// in the accent's strong colour, which shows against white.
-.cms-theme {
+// Theme and density, each beside the icons that choose it. The one chosen is in lime, as the nav's current item
+// is, with a ring in the accent's strong colour, which shows against white.
+.cms-display {
+  display: grid;
+  gap: var(--sorlo-size-2);
+}
+
+.cms-display__setting {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--sorlo-size-2);
 }
 
-.cms-theme__choices {
+.cms-display__choices {
   display: flex;
   border: var(--sorlo-size-px) solid var(--cms-border);
   border-radius: var(--sorlo-size-1);
@@ -593,11 +597,6 @@ pre {
   cursor: pointer;
   background: none;
   border: 0;
-}
-
-/* Pages built from the design system's pieces set their own widths */
-.admin > main:has(> .cms-page) {
-  max-width: var(--cms-page-max);
 }
 
 .cms-header {
@@ -1819,7 +1818,6 @@ a.sorlo-button {
   .cms-panel-slot > .cms-panel {
     box-sizing: content-box;
     width: auto;
-    max-width: var(--cms-column);
     padding: 0 var(--sorlo-size-4) calc(var(--cms-bar, 0px) + 2 * var(--cms-inset));
     background: none;
     border: 0;

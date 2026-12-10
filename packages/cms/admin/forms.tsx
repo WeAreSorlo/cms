@@ -82,7 +82,7 @@ export function FormList() {
   )
 
   return (
-    <div className='cms-page'>
+    <>
       <PageHeader title='Forms' />
       <Panel label='Forms' actions={newForm} />
       {error && <Notice tone='danger'>{error}</Notice>}
@@ -122,7 +122,7 @@ export function FormList() {
           </table>
         </div>
       )}
-    </div>
+    </>
   )
 }
 
@@ -438,7 +438,7 @@ export function Inbox({ id, view }: { id: string; view: View }) {
   const fields = open && versions[open.version]
 
   return (
-    <div className='cms-page'>
+    <>
       <PageHeader
         back={{ href: '#/forms', label: 'Forms' }}
         title={form ? `${form.label}: ${views[view].toLowerCase()}` : views[view]}
@@ -562,6 +562,6 @@ export function Inbox({ id, view }: { id: string; view: View }) {
           </section>
         </div>
       )}
-    </div>
+    </>
   )
 }

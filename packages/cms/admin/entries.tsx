@@ -518,7 +518,7 @@ export function EntryList({ type, archived = false, query }: { type: ContentType
   }
 
   return (
-    <div className='cms-page'>
+    <>
       <PageHeader back={archived ? { href: `#/types/${type.name}`, label: type.label } : undefined} title={title} />
       <Panel
         label={title}
@@ -718,7 +718,7 @@ export function EntryList({ type, archived = false, query }: { type: ContentType
       )}
 
       {!ordered && !!pagination?.total && <Pages pagination={pagination} onPage={setPage} />}
-    </div>
+    </>
   )
 }
 
@@ -1248,13 +1248,13 @@ export function EntryPage({ id, types }: { id: string; types: Map<string, Conten
 // A page of a content type that isn't one of the site's now, such as one renamed since, whose entries keep its old name
 // until sorlo migrate moves them
 export const TypeGone = ({ name }: { name: string }) => (
-  <div className='cms-page'>
+  <>
     <PageHeader title={name} />
     <Notice>
       There's no content type named {name} now. If it was renamed, sorlo migrate moves its entries to the new name, and
       they open from there.
     </Notice>
-  </div>
+  </>
 )
 
 // A singleton opens straight into its one entry

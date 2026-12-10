@@ -833,7 +833,7 @@ export function BulkEditor({ type, ids }: { type: ContentType; ids: Array<string
 
   const back = { href: `#/types/${type.name}`, label: type.label }
   return (
-    <div ref={area} className='cms-page'>
+    <div ref={area}>
       <PageHeader
         back={back}
         title={`${type.label}: bulk edit`}

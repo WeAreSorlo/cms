@@ -76,7 +76,7 @@ export function TokenList({ publish }: { publish: boolean }) {
   )
 
   return (
-    <div className='cms-page'>
+    <>
       <PageHeader title='Your account: MCP tokens' />
       <AccountTabs current='tokens' />
       <Panel label='MCP tokens' actions={newToken} />
@@ -132,7 +132,7 @@ export function TokenList({ publish }: { publish: boolean }) {
           </table>
         </div>
       )}
-    </div>
+    </>
   )
 }
 

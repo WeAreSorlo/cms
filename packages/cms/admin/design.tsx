@@ -1372,8 +1372,9 @@ export default function Design() {
       <h2>Account menu</h2>
       <p>
         At the foot of the nav, the person's initials and name, cut short when it's too long, open their menu above it,
-        or below it where there's no room: who they are, Your account, MCP tokens where MCP is on, the theme, which
-        switches at once, and Sign out. Your account has two tabs, Profile and MCP tokens.
+        or below it where there's no room: who they are, Your account, MCP tokens where MCP is on, the theme and
+        density, which switch at once and are remembered in this browser, and Sign out. Your account has two tabs,
+        Profile and MCP tokens.
       </p>
       <div className='cms-design__account'>
         <div className='cms-nav__user'>

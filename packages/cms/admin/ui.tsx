@@ -6,15 +6,18 @@ import {
   ChevronRight,
   CircleAlert,
   CircleCheck,
+  FoldVertical,
   Info,
   ListFilter,
   LoaderCircle,
   LucideProvider,
   Monitor,
+  MonitorSmartphone,
   Moon,
   SlidersHorizontal,
   Sun,
   TriangleAlert,
+  UnfoldVertical,
   X,
 } from 'lucide-react'
 import {
@@ -35,50 +38,65 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 
-const themes = [
-  { value: 'system', label: 'System', icon: <Monitor /> },
-  { value: 'light', label: 'Light', icon: <Sun /> },
-  { value: 'dark', label: 'Dark', icon: <Moon /> },
-]
+// Each display setting is set on <html> as data-<name>, and remembered in this browser as sorlo-<name>. The first
+// choice is the default, which sets nothing, so the OS or the pointer decides.
+const displaySettings = {
+  theme: {
+    label: 'Theme',
+    choices: [
+      { value: 'system', label: 'System', icon: <Monitor /> },
+      { value: 'light', label: 'Light', icon: <Sun /> },
+      { value: 'dark', label: 'Dark', icon: <Moon /> },
+    ],
+  },
+  density: {
+    label: 'Density',
+    choices: [
+      { value: 'default', label: 'Default, comfortable on touch screens', icon: <MonitorSmartphone /> },
+      { value: 'compact', label: 'Compact', icon: <FoldVertical /> },
+      { value: 'comfortable', label: 'Comfortable', icon: <UnfoldVertical /> },
+    ],
+  },
+}
 
-// The theme on <html>, so every switch on the page shows the one chosen
-const watchTheme = (changed: () => void) => {
+// The settings on <html>, so every switch on the page shows the one chosen
+const watchDisplay = (changed: () => void) => {
   const observer = new MutationObserver(changed)
-  observer.observe(document.documentElement, { attributeFilter: ['data-theme'] })
+  observer.observe(document.documentElement, { attributeFilter: ['data-theme', 'data-density'] })
   return () => observer.disconnect()
 }
 
-// Light, dark, or the OS's setting, remembered in this browser, as three icons that switch at once, with their names
-// for screen readers. They're native radios, so the arrow keys move between them. index.html applies the choice
-// before each first paint.
-export function ThemeSwitch() {
+// One display setting as icons that switch at once, with their names for screen readers. They're native radios, so
+// the arrow keys move between them. The admin's page applies the choice before each first paint.
+function DisplaySwitch({ name }: { name: keyof typeof displaySettings }) {
   const id = useId()
-  const theme = useSyncExternalStore(watchTheme, () => document.documentElement.dataset.theme ?? 'system')
+  const { label, choices } = displaySettings[name]
+  const chosen = useSyncExternalStore(watchDisplay, () => document.documentElement.dataset[name] ?? choices[0].value)
 
-  const choose = (theme: string) => {
+  const choose = (value: string) => {
     const root = document.documentElement
-    if (theme === 'light' || theme === 'dark') root.dataset.theme = theme
-    else delete root.dataset.theme
+    if (value === choices[0].value) delete root.dataset[name]
+    else root.dataset[name] = value
 
     // Without storage, the choice lasts until the page reloads
     try {
-      if (root.dataset.theme) localStorage.setItem('sorlo-theme', root.dataset.theme)
-      else localStorage.removeItem('sorlo-theme')
+      if (root.dataset[name]) localStorage.setItem(`sorlo-${name}`, value)
+      else localStorage.removeItem(`sorlo-${name}`)
     } catch {}
   }
 
   return (
-    <div className='cms-theme'>
-      <span id={id}>Theme</span>
-      <div className='cms-theme__choices' role='radiogroup' aria-labelledby={id}>
-        {themes.map(({ value, label, icon }) => (
+    <div className='cms-display__setting'>
+      <span id={id}>{label}</span>
+      <div className='cms-display__choices' role='radiogroup' aria-labelledby={id}>
+        {choices.map(({ value, label, icon }) => (
           <label key={value} title={label}>
             <input
               className='cms-visually-hidden'
               type='radio'
               name={id}
               value={value}
-              checked={theme === value}
+              checked={chosen === value}
               onChange={() => choose(value)}
             />
             {icon}
@@ -89,6 +107,14 @@ export function ThemeSwitch() {
     </div>
   )
 }
+
+// Theme and density, for the account menu
+export const DisplaySettings = () => (
+  <div className='cms-display'>
+    <DisplaySwitch name='theme' />
+    <DisplaySwitch name='density' />
+  </div>
+)
 
 // Lucide's list of every icon is large, so the type icons load after the rest of the page
 const LazyTypeIcon = lazy(() => import('./typeIcon'))

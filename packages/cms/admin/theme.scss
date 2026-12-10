@@ -82,8 +82,6 @@
   --cms-panel: 18rem;
   // Between the window's edges and the floating nav and panel
   --cms-inset: var(--sorlo-size-2);
-  --cms-column: 48rem;
-  --cms-page-max: 80rem;
   --cms-radius-pill: 999px;
   --cms-duration: 150ms;
 
@@ -249,13 +247,30 @@
   }
 }
 
-/* Touch screens get 40px controls and rows, and 16px inputs, which iOS doesn't zoom into */
+/*
+ * Density from the account menu, which the page's script sets on <html> as data-density.
+ * Comfortable density has 40px controls and rows, and more room between fields.
+ */
+@mixin comfortable {
+  --cms-row: 2.5rem;
+  --cms-control: 2.5rem;
+  --sorlo-input-padding: 0.5625rem var(--sorlo-size-2);
+  --sorlo-button-padding: 0.5625rem var(--sorlo-size-2);
+  --sorlo-fieldset-gap: var(--sorlo-size-3);
+}
+
+.sorlo-theme-admin[data-density='comfortable'] {
+  @include comfortable;
+}
+
+/* Touch screens are comfortable unless the person picks Compact */
 @media (pointer: coarse) {
   .sorlo-theme-admin {
-    --cms-row: 2.5rem;
-    --cms-control: 2.5rem;
+    // 16px inputs, which iOS doesn't zoom into, at either density. The line stays 20px, so compact inputs stay 28px.
     --sorlo-input-font-size: 1rem;
-    --sorlo-input-padding: 0.5625rem var(--sorlo-size-2);
-    --sorlo-button-padding: 0.5625rem var(--sorlo-size-2);
+  }
+
+  .sorlo-theme-admin:not([data-density='compact']) {
+    @include comfortable;
   }
 }

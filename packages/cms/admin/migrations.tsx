@@ -593,7 +593,7 @@ export function MigrationsPage({ editable }: { editable: boolean }) {
   }
 
   return (
-    <div className='cms-page'>
+    <>
       <PageHeader title='Migrations' />
       <Panel
         label='Migrations'
@@ -644,6 +644,6 @@ export function MigrationsPage({ editable }: { editable: boolean }) {
           </Section>
         </>
       )}
-    </div>
+    </>
   )
 }

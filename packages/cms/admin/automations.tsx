@@ -96,7 +96,7 @@ export function AutomationList() {
   )
 
   return (
-    <div className='cms-page'>
+    <>
       <PageHeader title='Automations' />
       <Panel label='Automations' actions={newAutomation} />
       {error && <Notice tone='danger'>{error}</Notice>}
@@ -107,7 +107,7 @@ export function AutomationList() {
         </EmptyState>
       )}
       {!!automations?.length && <AutomationTable automations={automations} />}
-    </div>
+    </>
   )
 }
 
@@ -356,7 +356,7 @@ export function Runs({ id }: { id: string }) {
   useEffect(() => void refresh(), [refresh])
 
   return (
-    <div className='cms-page'>
+    <>
       <PageHeader
         back={{ href: '#/automations', label: 'Automations' }}
         title={automation ? `${automation.name}: runs` : 'Runs'}
@@ -419,6 +419,6 @@ export function Runs({ id }: { id: string }) {
       )}
 
       {!!list?.pagination.total && <Pages pagination={list.pagination} onPage={setPage} />}
-    </div>
+    </>
   )
 }
