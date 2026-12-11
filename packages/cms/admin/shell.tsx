@@ -24,6 +24,7 @@ import {
   LucideProvider,
   Menu,
   Plug,
+  Search,
   Sparkles,
   Users,
   Workflow,
@@ -320,7 +321,8 @@ export function Shell({
   useEffect(() => {
     if (path !== shownPath.current) {
       shownPath.current = path
-      setMenuOpen(false)
+      // A page opened from the nav keeping focus there, as the search does, keeps the nav open below 64rem too
+      if (!navigation.keepFocus) setMenuOpen(false)
       pending.current = !navigation.keepFocus
       navigation.keepFocus = false
     }
@@ -328,7 +330,7 @@ export function Shell({
   }, [path])
 
   const groups = [
-    ...(ai ? [[{ section: 'chat', label: 'Assistant', icon: <Sparkles /> }]] : []),
+    [{ section: 'search', label: '' }, ...(ai ? [{ section: 'chat', label: 'Assistant', icon: <Sparkles /> }] : [])],
     [...types.values()].map((type) => ({
       section: `types/${type.name}`,
       label: type.label,
@@ -386,10 +388,14 @@ export function Shell({
               <ul key={index}>
                 {items.map((item) => (
                   <li key={item.section}>
-                    <a href={`#/${item.section}`} aria-current={item.section === section ? 'page' : undefined}>
-                      {item.icon}
-                      {item.label}
-                    </a>
+                    {item.section === 'search' ? (
+                      <NavSearch hash={hash} />
+                    ) : (
+                      <a href={`#/${item.section}`} aria-current={item.section === section ? 'page' : undefined}>
+                        {item.icon}
+                        {item.label}
+                      </a>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -470,5 +476,55 @@ export function Shell({
         </AssistantContext.Provider>
       </div>
     </LucideProvider>
+  )
+}
+
+// The search across every type's drafts, from any page: typing opens the Search page, keeping focus in the box, and
+// searches as it goes, keeping the page's other settings. It shows the page's search, which can change from elsewhere,
+// and is empty on other pages.
+function NavSearch({ hash }: { hash: string }) {
+  const path = pathOf(hash)
+  const on = path === '#/search'
+  const current = on ? (new URLSearchParams(hash.slice(path.length + 1)).get('q') ?? '') : ''
+  const [text, setText] = useState(current)
+  // Empty on every other page, so a new search starts afresh
+  useEffect(() => setText(current), [on, current])
+
+  // From the URL as it is now, since keys can come faster than the page follows it
+  const search = (value: string) => {
+    const now = pathOf(location.hash) === '#/search'
+    const params = new URLSearchParams(now ? location.hash.slice(pathOf(location.hash).length + 1) : '')
+    params.set('q', value)
+    if (!value) params.delete('q')
+    const query = params.toString()
+    const target = `#/search${query && `?${query}`}`
+    if (now) return location.replace(target)
+    if (!value.trim()) return
+    navigation.keepFocus = true
+    location.hash = target
+  }
+
+  return (
+    <form
+      role='search'
+      className='cms-nav__search'
+      onSubmit={(event) => {
+        event.preventDefault()
+        search(text)
+      }}
+    >
+      <Search aria-hidden />
+      <input
+        type='search'
+        className='sorlo-input'
+        aria-label='Search entries'
+        placeholder='Search'
+        value={text}
+        onChange={(event) => {
+          setText(event.target.value)
+          search(event.target.value)
+        }}
+      />
+    </form>
   )
 }

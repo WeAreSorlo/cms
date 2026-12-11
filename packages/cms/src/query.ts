@@ -12,13 +12,33 @@ export type MediaRow = Selectable<Database['media']>
 export type SubmissionRow = Selectable<Database['submissions']>
 export type RunRow = Selectable<Database['automation_runs']>
 
-// What an entry's status needs: when its live copy was published, the version that copy came from, and the entry's
-// newest version
-export type StatusRow = EntryRow & {
-  published_at: Date | null
-  published_version: number | null
-  version: number | null
+// The names of the people who made and changed a record, beside their ids, which replies give as { id, name }
+export interface Named {
+  created_by_name: string | null
 }
+export interface BothNamed extends Named {
+  updated_by_name: string | null
+}
+
+// A person's name, by the id a record's column holds, as a column of its own beside it, such as created_by_name
+export const nameOf = (column: 'created_by' | 'updated_by', table: string) => (eb: ExpressionBuilder<any, any>) =>
+  eb
+    .selectFrom('users as person')
+    .select('person.name')
+    .whereRef('person.id', '=', sql.ref(`${table}.${column}`) as any)
+    .as(`${column}_name`)
+
+// Who made or changed a record, as replies give them
+export const personOf = (id: string | null, name: string | null) => (id ? { id, name: name ?? '' } : null)
+
+// What an entry's status needs: when its live copy was published, the version that copy came from, and the entry's
+// newest version, with the names of who made and last changed it
+export type StatusRow = EntryRow &
+  BothNamed & {
+    published_at: Date | null
+    published_version: number | null
+    version: number | null
+  }
 
 // Every entry with what its status needs, as a table of its own named entries, so queries name its columns as they
 // name entries'
@@ -36,6 +56,7 @@ export const withStatus = (db: Kysely<Database>) =>
           .whereRef('entry_versions.entry_id', '=', 'entries.id')
           .as('version'),
       )
+      .select([nameOf('created_by', 'entries'), nameOf('updated_by', 'entries')])
       .as('entries'),
   )
 
@@ -68,8 +89,8 @@ export const toEntry = (row: Delivered) => ({
 export const toAdminEntry = (row: StatusRow) => ({
   ...toEntry(row),
   archivedAt: row.archived_at,
-  createdBy: row.created_by,
-  updatedBy: row.updated_by,
+  createdBy: personOf(row.created_by, row.created_by_name),
+  updatedBy: personOf(row.updated_by, row.updated_by_name),
   status: !row.published_version
     ? ('draft' as const)
     : row.version! > row.published_version
@@ -377,8 +398,12 @@ export const searchEntries = <Row>(
     { where: [], order: { updatedAt: 'desc' }, page, perPage },
   )
 
+// Every file with the name of who uploaded it, as a table of its own named media
+export const mediaFiles = (db: Kysely<Database>) =>
+  db.selectFrom((eb) => eb.selectFrom('media').selectAll('media').select(nameOf('created_by', 'media')).as('media'))
+
 export const listMedia = (db: Kysely<Database>, query: Query) =>
-  paginate<MediaRow>(db.selectFrom('media'), mediaSubject, query)
+  paginate<MediaRow & Named>(mediaFiles(db), mediaSubject, query)
 
 // One page of a form's submissions: those in its inbox, its archive, or its spam, archived or not
 export const listSubmissions = (

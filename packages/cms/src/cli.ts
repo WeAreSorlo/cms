@@ -345,6 +345,7 @@ async function dev(db: Kysely<Database>) {
     firstAccount: setup,
     previews: config.previews,
     hooks: config,
+    webhooks: config.webhooks,
     log: true,
   })
   const api = getRequestListener(app.fetch)
@@ -420,6 +421,7 @@ async function start(db: Kysely<Database>) {
     firstAccount: setup,
     previews: config.previews,
     hooks: config,
+    webhooks: config.webhooks,
     log: true,
   })
 

@@ -187,7 +187,7 @@ const eventCount = async () =>
 // A tool as a token calls it, with Save drafts or without
 async function asToken(token: string | undefined, name: string, input: unknown) {
   const user = { id: userId, email: 'ada@example.com', name: 'Ada' }
-  const context = toolContext(createApp(db, types), user, token ? { token } : undefined, { types })
+  const context = toolContext(createApp(db, types, { storage }), user, token ? { token } : undefined, { types })
   const { content, isError } = await callTool(
     tools.find((tool) => tool.name === name)!,
     context,
@@ -233,9 +233,9 @@ test('a token without Save drafts only reads, and one with it saves drafts as it
 
   const writing = await connect(app, writer.token)
   const listed = (await writing.listTools()).tools
-  // The write tools, and none that publishes, which needs Publish changes
+  // The write tools, and none that goes live, which needs Publish changes
   expect(listed.map((tool) => tool.name)).toEqual(
-    tools.filter((tool) => !tool.assistantOnly && !tool.publishes).map((tool) => tool.name),
+    tools.filter((tool) => !tool.assistantOnly && !tool.publishes && !tool.liveOverMcp).map((tool) => tool.name),
   )
   expect(listed.find((tool) => tool.name === 'create_entry')!.annotations).toEqual({
     readOnlyHint: false,
@@ -793,10 +793,10 @@ test("a file's details are proposed after view_media shows the images, and apply
   })
   expect(await eventCount()).toBe(before + 1)
 
-  // Over MCP there's no one to apply them, so the tool isn't there
-  expect((await asToken(uuidv7(), 'update_media', { files: [{ id: logo.id, alt: 'Changed' }] })).error).toBe(
-    "Files' details change on the site at once, so only the admin's assistant proposes them.",
-  )
+  // Over MCP they go live at once, so a token that only saves drafts can't change them
+  const refused = await asToken(uuidv7(), 'update_media', { files: [{ id: logo.id, alt: 'Changed' }] })
+  expect(refused.data).toEqual([])
+  expect(refused.note).toContain("This token can't do this.")
 })
 
 test('a list sends the entries "these" means, as the line above the box says, each checked by the server', async () => {

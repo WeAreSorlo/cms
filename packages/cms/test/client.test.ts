@@ -6,6 +6,7 @@ import { contactFields, setUp, types } from './fixtures'
 import { SorloError, createClient } from '@sorlo/sdk'
 import { FSDriver } from 'flydrive/drivers/fs'
 import { mkdtemp, rm } from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import sharp from 'sharp'
@@ -79,24 +80,59 @@ test('entries are made, saved, published and read back as drafts or live copies'
   await expect(cms.keys.list()).rejects.toMatchObject({ status: 403 })
 })
 
-test('files upload and their details change, and a key reads them without who uploaded them', async () => {
-  // Tokens don't upload, so the admin does
-  await expect(cms.media.upload(new Blob(['x']), 'x.txt')).rejects.toMatchObject({ status: 403 })
-  const admin = signedIn(cookie)
+test('a token uploads files and, with Publish changes, changes their details, while only a person deletes them', async () => {
   const png = await sharp({ create: { width: 3, height: 2, channels: 3, background: '#c00' } })
     .png()
     .toBuffer()
-  const { data: file } = await admin.media.upload(new Blob([new Uint8Array(png)]), 'dot.png')
-  expect(file).toMatchObject({ name: 'dot.png', mime: 'image/png', width: 3, createdBy: expect.any(String) })
+  const { data: file } = await cms.media.upload(new Blob([new Uint8Array(png)]), 'dot.png')
+  expect(file).toMatchObject({
+    name: 'dot.png',
+    mime: 'image/png',
+    width: 3,
+    createdBy: { id: expect.any(String), name: 'Ada' },
+  })
 
-  const { data: changed } = await admin.media.update(file.id, { name: file.name, alt: 'A red dot' })
-  expect(changed.alt).toBe('A red dot')
+  const { data: changed } = await cms.media.update(file.id, { alt: 'A red dot' })
+  expect(changed).toMatchObject({ name: 'dot.png', alt: 'A red dot' })
+  await expect(cms.media.delete(file.id)).rejects.toMatchObject({ status: 403 })
 
   const site = inProcess(await createApiKey(db, 'Site'))
   const read = await site.media.get(file.id)
   expect(read.alt).toBe('A red dot')
   expect(read).not.toHaveProperty('createdBy')
-  await expect(site.media.delete(file.id)).rejects.toMatchObject({ status: 403 })
+  await expect(site.media.upload(new Blob([new Uint8Array(png)]), 'dot.png')).rejects.toMatchObject({ status: 403 })
+})
+
+test('a file uploads from a URL on a network webhooks may reach, and not from one they may not', async () => {
+  const png = await sharp({ create: { width: 2, height: 2, channels: 3, background: '#00c' } })
+    .png()
+    .toBuffer()
+  const server = createServer((request, response) => {
+    if (request.url === '/moved') return response.writeHead(302, { location: '/photos/blue.png' }).end()
+    response.writeHead(request.url === '/photos/blue.png' ? 200 : 404, { 'content-type': 'image/png' }).end(png)
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address() as { port: number }
+  try {
+    const url = `http://127.0.0.1:${port}/moved`
+    const refused = await cms.media.uploadFrom(url).catch((error) => error)
+    expect(refused.report.fields.url.messages[0]).toContain("127.0.0.1 is on a network the CMS can't reach")
+
+    const local = createApp(db, types, { mcp: true, storage, webhooks: { allowNetworks: ['127.0.0.0/8'] } })
+    const person = createClient({
+      url: 'http://cms.test',
+      fetch: (input, init) =>
+        Promise.resolve(
+          local.request(input, { ...init, headers: { ...init?.headers, cookie, origin: 'http://cms.test' } }),
+        ),
+    })
+    const { data: file } = await person.media.uploadFrom(url)
+    expect(file).toMatchObject({ name: 'blue.png', mime: 'image/png', width: 2 })
+    const missing = await person.media.uploadFrom(`http://127.0.0.1:${port}/nope.png`).catch((error) => error)
+    expect(missing.report.fields.url.messages).toEqual(["The file couldn't be fetched: The URL replied 404."])
+  } finally {
+    server.close()
+  }
 })
 
 test('a new entry or form can bring its own id, which a second can’t take', async () => {

@@ -241,8 +241,33 @@ export function webhookNetworks(allowNetworks: Array<string> = []) {
   return (address: string) => allowed.check(address, family(address)) || !internal.check(address, family(address))
 }
 
+// The address a URL's host resolves to, when a request from the CMS may connect to it, which the request then connects
+// to, so the name can't resolve somewhere else in between
+async function addressOf(
+  url: URL,
+  signal: AbortSignal,
+  timedOut: () => Error,
+  reaches: (address: string) => boolean,
+  refused: (where: string) => Error,
+) {
+  const host = url.hostname.replace(/^\[(.*)\]$/, '$1')
+  const address = isIP(host)
+    ? host
+    : await Promise.race([
+        lookup(host).then((found) => found.address),
+        once(signal, 'abort').then(() => Promise.reject(timedOut())),
+      ])
+  if (!reaches(address)) throw refused(address === host ? address : `${host}, at ${address},`)
+  return { host, address, secure: url.protocol === 'https:' }
+}
+
+const timeoutOf = (seconds: number) => ({
+  signal: AbortSignal.timeout(seconds * 1000),
+  timedOut: () => new ActionFailed(`No reply within ${seconds} second${seconds === 1 ? '' : 's'}.`),
+})
+
 // Posts to a URL whose address the webhook may reach, reading up to 2000 characters of the reply. It connects to the
-// address it checked, so the name can't resolve somewhere else in between, and follows no redirects.
+// address it checked, and follows no redirects.
 async function post(
   url: URL,
   headers: Record<string, string>,
@@ -254,23 +279,18 @@ async function post(
     throw new ActionFailed('A webhook URL starts with http:// or https://.')
   }
 
-  const signal = AbortSignal.timeout(seconds * 1000)
-  const timedOut = () => new ActionFailed(`No reply within ${seconds} second${seconds === 1 ? '' : 's'}.`)
-  const host = url.hostname.replace(/^\[(.*)\]$/, '$1')
-  const address = isIP(host)
-    ? host
-    : await Promise.race([
-        lookup(host).then((found) => found.address),
-        once(signal, 'abort').then(() => Promise.reject(timedOut())),
-      ])
-  if (!reaches(address)) {
-    const where = address === host ? address : `${host}, at ${address},`
-    throw new ActionFailed(
-      `${where} is on a network webhooks can't reach, unless webhooks.allowNetworks in sorlo.config.ts allows it.`,
-    )
-  }
+  const { signal, timedOut } = timeoutOf(seconds)
+  const { host, address, secure } = await addressOf(
+    url,
+    signal,
+    timedOut,
+    reaches,
+    (where) =>
+      new ActionFailed(
+        `${where} is on a network webhooks can't reach, unless webhooks.allowNetworks in sorlo.config.ts allows it.`,
+      ),
+  )
 
-  const secure = url.protocol === 'https:'
   return new Promise<{ status: number; text: string }>((resolve, reject) => {
     const request = (secure ? https : http).request(
       {
@@ -294,4 +314,72 @@ async function post(
     request.on('error', (error) => reject(signal.aborted ? timedOut() : error))
     request.end(body)
   })
+}
+
+// A file at a URL whose address the CMS may reach, as webhooks may, up to maxBytes, following up to three redirects,
+// each checked as the first, such as to fetch an image into the media library. Why it couldn't be fetched throws.
+export async function download(
+  url: URL,
+  { reaches, maxBytes, seconds = 30 }: { reaches: (address: string) => boolean; maxBytes: number; seconds?: number },
+): Promise<{ bytes: Buffer; url: URL }> {
+  const { signal, timedOut } = timeoutOf(seconds)
+  for (let hops = 0; ; hops++) {
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      throw new ActionFailed('The URL must start with http:// or https://.')
+    }
+    const { host, address, secure } = await addressOf(
+      url,
+      signal,
+      timedOut,
+      reaches,
+      (where) =>
+        new ActionFailed(
+          `${where} is on a network the CMS can't reach, unless webhooks.allowNetworks in sorlo.config.ts allows it.`,
+        ),
+    )
+    const reply = await new Promise<{ status: number; location?: string; bytes?: Buffer }>((resolve, reject) => {
+      const request = (secure ? https : http).request(
+        {
+          host: address,
+          port: url.port || (secure ? 443 : 80),
+          path: `${url.pathname}${url.search}`,
+          method: 'GET',
+          servername: secure && !isIP(host) ? host : undefined,
+          headers: { host: url.host, accept: '*/*' },
+          signal,
+        },
+        (response) => {
+          const status = response.statusCode!
+          if (status >= 300 && status < 400 && response.headers.location) {
+            response.resume()
+            return resolve({ status, location: response.headers.location })
+          }
+          if (Number(response.headers['content-length']) > maxBytes) {
+            response.destroy()
+            return reject(new ActionFailed('The file is larger than the media library takes.'))
+          }
+          const chunks: Array<Buffer> = []
+          let size = 0
+          response.on('data', (chunk: Buffer) => {
+            size += chunk.length
+            if (size > maxBytes) {
+              response.destroy()
+              reject(new ActionFailed('The file is larger than the media library takes.'))
+            } else chunks.push(chunk)
+          })
+          response.on('end', () => resolve({ status, bytes: Buffer.concat(chunks) }))
+          response.on('error', (error) => reject(signal.aborted ? timedOut() : error))
+        },
+      )
+      request.on('error', (error) => reject(signal.aborted ? timedOut() : error))
+      request.end()
+    })
+    if (reply.location) {
+      if (hops >= 3) throw new ActionFailed('The URL redirects more than three times.')
+      url = new URL(reply.location, url)
+      continue
+    }
+    if (reply.status < 200 || reply.status >= 300) throw new ActionFailed(`The URL replied ${reply.status}.`)
+    return { bytes: reply.bytes!, url }
+  }
 }

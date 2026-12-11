@@ -6,7 +6,7 @@ import { Database, isUuid, transaction, uuidv7 } from './db'
 import { embedHtml, escapeHtml, honeypot, page } from './embed'
 import { addEvents } from './events'
 import { Refusal, type SiteHooks, refusedReport } from './hooks'
-import { SubmissionRow, listSubmissions, parseSubmissionQuery } from './query'
+import { BothNamed, SubmissionRow, listSubmissions, nameOf, parseSubmissionQuery, personOf } from './query'
 import { formSchema } from './schemas'
 import { checkFormFields } from './types'
 import type { HttpBindings } from '@hono/node-server'
@@ -36,11 +36,21 @@ export const toForm = (row: FormRow) => ({
 })
 
 // A form as the API replies it, with HTML for pasting it into a page, which posts to it by its ID
-export const toAdminForm = (row: FormRow, origin: string) => ({
+// Every form with the names of who made and last changed it, as a table of its own named forms
+export const namedForms = (db: Kysely<Database>) =>
+  db.selectFrom((eb) =>
+    eb
+      .selectFrom('forms')
+      .selectAll('forms')
+      .select([nameOf('created_by', 'forms'), nameOf('updated_by', 'forms')])
+      .as('forms'),
+  )
+
+export const toAdminForm = (row: FormRow & BothNamed, origin: string) => ({
   ...toForm(row),
   embed: embedHtml(row.fields, `${origin}/v1/forms/${row.id}/submissions`),
-  createdBy: row.created_by,
-  updatedBy: row.updated_by,
+  createdBy: personOf(row.created_by, row.created_by_name),
+  updatedBy: personOf(row.updated_by, row.updated_by_name),
   createdAt: row.created_at,
   updatedAt: row.updated_at,
 })
@@ -144,6 +154,7 @@ export async function saveForm(
             })
             .where('id', '=', current.id)
             .returningAll()
+            .returning([nameOf('created_by', 'forms'), nameOf('updated_by', 'forms')])
             .executeTakeFirstOrThrow()
         : await trx
             .insertInto('forms')
@@ -156,6 +167,7 @@ export async function saveForm(
               created_by: user,
             })
             .returningAll()
+            .returning([nameOf('created_by', 'forms'), nameOf('updated_by', 'forms')])
             .executeTakeFirstOrThrow()
       if (changed) {
         await trx
@@ -181,12 +193,10 @@ export function formRoutes(hooks?: SiteHooks) {
   const app = new Hono<ApiEnv>()
 
   // A form as a request reads it, with who made and changed it for those who can see people
-  const shown = (c: Context<ApiEnv>, row: FormRow) => peopleFor(c, toAdminForm(row, origin(c)))
+  const shown = (c: Context<ApiEnv>, row: FormRow & BothNamed) => peopleFor(c, toAdminForm(row, origin(c)))
 
   const find = async (c: Context<ApiEnv>, id: string) => {
-    const row = isUuid(id)
-      ? await c.var.db.selectFrom('forms').selectAll().where('id', '=', id).executeTakeFirst()
-      : undefined
+    const row = isUuid(id) ? await namedForms(c.var.db).selectAll().where('id', '=', id).executeTakeFirst() : undefined
     if (!row) throw new HTTPException(404)
     return row
   }
@@ -238,6 +248,7 @@ export function formRoutes(hooks?: SiteHooks) {
         qb.where((eb) => eb.or([eb('open', '=', true), eb('first_opened_at', 'is', null)])),
       )
       .returningAll()
+      .returning([nameOf('created_by', 'forms'), nameOf('updated_by', 'forms')])
       .executeTakeFirst()
     if (!row) throw new HTTPException(409, { message: 'It changed while this was being opened. Read it again.' })
     return c.json({ data: shown(c, row) })
@@ -246,7 +257,7 @@ export function formRoutes(hooks?: SiteHooks) {
   // shortcut: every form, unpaged, page them when sites have hundreds
   app.get('/forms', async (c) => {
     can(c, 'forms.read')
-    const rows = await c.var.db.selectFrom('forms').selectAll().orderBy('label').execute()
+    const rows = await namedForms(c.var.db).selectAll().orderBy('label').execute()
     return c.json({ data: rows.map((row) => shown(c, row)) })
   })
 
@@ -273,6 +284,7 @@ export function formRoutes(hooks?: SiteHooks) {
       ? await c.var.db
           .selectFrom('form_versions')
           .selectAll()
+          .select(nameOf('created_by', 'form_versions'))
           .where('form_id', '=', form.id)
           .where('number', '=', number)
           .executeTakeFirst()
@@ -282,7 +294,9 @@ export function formRoutes(hooks?: SiteHooks) {
       data: {
         number: version.number,
         fields: version.fields,
-        ...(c.var.principal.allowed.has('people.read') && { createdBy: version.created_by }),
+        ...(c.var.principal.allowed.has('people.read') && {
+          createdBy: personOf(version.created_by, version.created_by_name),
+        }),
         createdAt: version.created_at,
       },
     })
@@ -351,8 +365,7 @@ export function formRoutes(hooks?: SiteHooks) {
 // A form by its ID, as embeds post to it, or by its name, as the SDK does. Names start with a letter, so neither can be
 // taken for the other.
 const findForm = (db: Kysely<Database>, form: string) =>
-  db
-    .selectFrom('forms')
+  namedForms(db)
     .selectAll()
     .where(isUuid(form) ? 'id' : 'name', '=', form)
     .executeTakeFirst()

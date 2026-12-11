@@ -83,6 +83,10 @@ export interface Tool<Input extends z.ZodObject = z.ZodObject> {
   changes?: { destructive: boolean; idempotent: boolean }
   // Only the admin's assistant has it, since what it changes goes live as soon as it's applied, which a person does
   assistantOnly?: boolean
+  // Only MCP has it, such as uploading, which in the assistant is the person attaching files to their message
+  mcpOnly?: boolean
+  // Over MCP it goes live at once, so only a token with Publish changes has it, while the assistant proposes it
+  liveOverMcp?: boolean
   // Only offered with the type editor on, as in sorlo dev, since content types change nowhere else
   editorOnly?: boolean
   // It goes live at once, so only a token with Publish changes has it, and never the assistant, where only the
@@ -352,6 +356,49 @@ const proposedEntry = ({ id, title, unfinished, proposal }: Awaited<ReturnType<t
   data: { proposal, id, title },
   note: notes(proposed, unfinished),
 })
+
+// Changes files' details through a token with Publish changes, one at a time, only those given that differ from the
+// file's, replying what changed and what didn't
+async function saveDetails(
+  context: ToolContext,
+  files: Array<{ id: string; name?: string; alt?: string; caption?: string }>,
+) {
+  const saved: Array<Record<string, unknown>> = []
+  const failed: Array<{ id: string; name?: string; message: string }> = []
+  const warned: Array<string> = []
+  for (const { id, ...sent } of files) {
+    const file = await context.cms.media.get(id).catch(orNone)
+    if (!file) {
+      failed.push({ id, message: "There's no file with this id." })
+      continue
+    }
+    const given = Object.fromEntries(
+      Object.entries(sent).filter(([key, value]) => value !== undefined && (file as any)[key] !== (value || null)),
+    )
+    if (!Object.keys(given).length) {
+      failed.push({ id, name: file.name, message: 'Nothing to change: it already holds these.' })
+      continue
+    }
+    try {
+      const { data, warnings } = await context.cms.media.update(file.id, given)
+      saved.push({ ...data })
+      const warning = warnedOf(warnings)
+      if (warning) warned.push(`${id}: ${warning}`)
+    } catch (error) {
+      if (!(error instanceof SorloError)) throw error
+      const message = error.report ? messagesOf(error.report as ValidationReport) : error.message
+      failed.push({ id, name: file.name, message })
+    }
+  }
+  return {
+    data: saved,
+    note: notes(
+      saved.length ? `Changed ${saved.length} of ${files.length}, which shows on the site now.` : undefined,
+      failed.length ? `Not changed: ${JSON.stringify(failed)}` : undefined,
+      ...warned,
+    ),
+  }
+}
 
 const formFields = z
   .array(z.record(z.string(), z.unknown()))
@@ -746,7 +793,8 @@ export const tools = [
       "Lists one content type's entries a page at a time, with filters and sorting. Use it to browse a type, to find " +
       "entries by their fields' values, such as every post by an author or every page that's still a draft, or to " +
       "count them with pagination.total. Each entry's values are its newest saved draft, and its status is draft " +
-      `when it was never published, published, or changed when it's published with a newer draft. ${asData}`,
+      "when it was never published, published, or changed when it's published with a newer draft. A singleton's " +
+      `one entry is made the first time it's listed, where the tools can change it. ${asData}`,
     input: z.object({
       type: z.string().describe("A content type's name, from list_content_types."),
       where: where.describe(
@@ -763,12 +811,29 @@ export const tools = [
       archived: z.boolean().default(false).describe("true lists the type's archive in place of its entries."),
       fields: fields('such as the title alone for a lighter list'),
     }),
-    run: async ({ cms, types }, input) => {
+    run: async (context, input) => {
+      const { cms, types } = context
       const type = typeNamed(types, input.type)
       const pick = picker(type, input.fields)
       const query = cms.entries(type.name).drafts().stored().query({ where: input.where, order: input.order })
       if (input.archived) query.archived()
       const { data, pagination } = await query.paginate(input.perPage, input.page)
+      // A singleton's one entry is made the first time it's opened, as the admin's editor does, which a tool that can
+      // change it does here
+      if (type.structure === 'singleton' && !input.archived && !input.where && !data.length) {
+        if (!context.writes) {
+          return {
+            data,
+            pagination,
+            note: `${type.label}'s entry hasn't been made yet. A person makes it by opening it in the admin.`,
+          }
+        }
+        const entry = await cms.entries(type.name).singleton()
+        return {
+          data: [{ ...entry, values: pick(entry.values) }],
+          pagination: { page: 1, perPage: input.perPage, total: 1, lastPage: 1 },
+        }
+      }
       return { data: data.map((entry) => ({ ...entry, values: pick(entry.values) })), pagination }
     },
     instead: () => "Ask again with a smaller perPage, or with fields for fewer of each entry's fields.",
@@ -1410,8 +1475,9 @@ export const tools = [
     description:
       "Changes media files' names, alt text or captions, up to 100 files a call, such as alt text that describes what " +
       "each image shows for people who can't see it, written from what view_media shows of it. Only the details " +
-      "given change. Only the admin's assistant has it: it proposes each file's change for the person to apply, " +
-      `which changes the file on the site at once, since files have no drafts. ${asData}`,
+      "given change, and the change shows on the site at once, since files have no drafts. In the admin's assistant " +
+      "it proposes each file's change for the person to apply, and over MCP it saves them at once, for a token with " +
+      `Publish changes. ${asData}`,
     input: z.object({
       files: z
         .array(
@@ -1433,9 +1499,7 @@ export const tools = [
     }),
     run: async (context, { files }) => {
       const writes = writing(context)
-      if ('token' in writes) {
-        throw refused("Files' details change on the site at once, so only the admin's assistant proposes them.")
-      }
+      if ('token' in writes) return saveDetails(context, files)
       const changes = proposals(context.db, context.types, context.migrations, context.versions)
       const done: Array<{ proposal: string; id: string; name: string }> = []
       const failed: Array<{ id: string; name?: string; message: string }> = []
@@ -1483,8 +1547,43 @@ export const tools = [
       }
     },
     changes: { destructive: true, idempotent: true },
-    assistantOnly: true,
+    liveOverMcp: true,
   }),
+
+  tool({
+    name: 'upload_media',
+    description:
+      'Uploads a file to the media library, such as an image for a page: one the CMS fetches from a URL, or a small ' +
+      'one given as base64. The CMS checks it by its content, and takes the types the library takes. A new file ' +
+      'shows nowhere until an entry that uses it is published, so put its id in a media field with create_entry or ' +
+      "update_entry. Give it alt text with update_media once it's up, for a token that can publish. Only over MCP: in " +
+      `the admin's assistant, the person attaches files to their message. ${asData}`,
+    input: z.object({
+      url: z.string().optional().describe('An http or https URL to fetch the file from.'),
+      data: z
+        .string()
+        .max(10_000_000)
+        .optional()
+        .describe("The file's bytes as base64, in place of url, for a file the client has."),
+      name: z
+        .string()
+        .optional()
+        .describe(
+          'Its name in the library, such as team-photo.jpg. As the URL ends if left out, and needed with data.',
+        ),
+    }),
+    run: async ({ cms }, { url, data, name }) => {
+      if ((url === undefined) === (data === undefined)) throw refused('Give either url or data, not both.')
+      if (data !== undefined && !name) throw refused('A file given as data needs a name.')
+      const uploaded = url
+        ? await cms.media.uploadFrom(url, name).catch(refusal())
+        : await cms.media.upload(new Blob([new Uint8Array(Buffer.from(data!, 'base64'))]), name).catch(refusal())
+      return { data: uploaded.data, note: warnedOf(uploaded.warnings) }
+    },
+    changes: { destructive: false, idempotent: false },
+    mcpOnly: true,
+  }),
+
   tool({
     name: 'list_field_types',
     description:

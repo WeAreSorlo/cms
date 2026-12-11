@@ -223,7 +223,7 @@ test('a reply reads with the tools, round after round, and streams as it goes', 
   // Without the type editor, as outside sorlo dev, the type tools aren't offered, and the tools that publish never are,
   // since only the person's Apply and publish publishes here
   expect(first.tools.map((tool) => tool.name)).toEqual(
-    tools.filter((tool) => !tool.editorOnly && !tool.publishes).map((tool) => tool.name),
+    tools.filter((tool) => !tool.editorOnly && !tool.publishes && !tool.mcpOnly).map((tool) => tool.name),
   )
   expect(second.tools).toEqual(first.tools)
   expect(first.tools[0].inputSchema).toMatchObject({ type: 'object', properties: { names: { type: 'array' } } })

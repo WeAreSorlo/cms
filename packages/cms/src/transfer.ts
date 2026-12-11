@@ -6,7 +6,7 @@ import { Database, isUuid } from './db'
 import { checkForm } from './forms'
 import { type SiteHooks, Write, linesOf, refusedReport } from './hooks'
 import { checkDetails, checkFile, detailsOf, toAdminMedia } from './media'
-import { type EntryRow, type PublishedRow, isSaved, toAdminEntry, withStatus } from './query'
+import { type EntryRow, type PublishedRow, isSaved, mediaFiles, toAdminEntry, withStatus } from './query'
 import { cmsInputs, saveRelations, serverInputs } from './relations'
 import type { ContentType } from './types'
 import type { ValidationReport } from '@sorlo/forms'
@@ -740,8 +740,7 @@ export async function importContent(
             write.after('content', row.type, 'afterPublish', { ...after, operation: 'publish' })
         }
         const files = uploads.length
-          ? await trx
-              .selectFrom('media')
+          ? await mediaFiles(trx)
               .selectAll()
               .where(
                 'id',

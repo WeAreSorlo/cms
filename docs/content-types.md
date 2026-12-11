@@ -121,8 +121,8 @@ A `lexical` field holds formatted text, such as an article's body. Its `output` 
 { "id": "fld_r7k2mq9d", "type": "lexical", "name": "body", "label": "Body" }
 ```
 
-| Option    | What it holds                                                                                                                                                      |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Option    | What it holds                                                                                                                                                       |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `output`  | `html` or `json`, which the type editor calls Delivered as. `html` if not given                                                                                     |
 | `layouts` | For `json` only, the kinds of blocks it takes, as a flexible field's `layouts`. Optional, so a field can start with none. The type editor shows them once it's JSON |
 

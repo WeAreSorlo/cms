@@ -4,6 +4,11 @@ import { ToolContext, callTool, maxReply, tools } from '../src/tools'
 import type { ContentType } from '../src/types'
 import { db } from './database'
 import { blog, contactFields, setUp, toolContext, types } from './fixtures'
+import { FSDriver } from 'flydrive/drivers/fs'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import sharp from 'sharp'
 import { afterAll, beforeAll, expect, test } from 'vitest'
 
 // The CMS's tools for AI, called as the MCP server and the assistant call them, each within its reply's cap
@@ -68,6 +73,7 @@ test('the tools say what each is for, and that content is data, and none reads s
     'publish_entries',
     'open_form',
     'update_media',
+    'upload_media',
     'list_field_types',
     'create_content_type',
     'update_content_type',
@@ -86,13 +92,16 @@ test('the tools say what each is for, and that content is data, and none reads s
     'publish_entries',
     'open_form',
     'update_media',
+    'upload_media',
     'create_content_type',
     'update_content_type',
   ])
-  // A file's details go live once applied, and content types are code, so only the admin's assistant, where a person
-  // applies them, has those tools, and the type tools only where types can change
+  // Content types are code, so only the admin's assistant, where a person applies them, has their tools, and only where
+  // types can change. A file's details go live at once, so over MCP only a token that publishes changes them, and
+  // uploading is MCP's, since in the assistant the person attaches files.
+  expect(tools.filter((tool) => tool.liveOverMcp).map((tool) => tool.name)).toEqual(['update_media'])
+  expect(tools.filter((tool) => tool.mcpOnly).map((tool) => tool.name)).toEqual(['upload_media'])
   expect(tools.filter((tool) => tool.assistantOnly).map((tool) => tool.name)).toEqual([
-    'update_media',
     'list_field_types',
     'create_content_type',
     'update_content_type',
@@ -256,7 +265,7 @@ test("list_versions and get_version read an entry's history", async () => {
     number: 1,
     values: { title: 'Desk lamp', slug: 'desk-lamp', featured: false },
     parentId: null,
-    createdBy: userId,
+    createdBy: { id: userId, name: 'Ada' },
     createdAt: expect.any(String),
   })
   expect((await reply('get_version', { id: lamp, number: 2, fields: ['title'] })).data.values).toEqual({
@@ -389,4 +398,56 @@ test('a record over the cap is cut there, with a notice to ask for fewer fields'
     /^Cut at 30,000 of 40,\d{3} characters, the most a reply holds\. Ask again with fields, naming fewer of its fields at a time\.$/,
   )
   expect((await reply('get_entry', { id: page.id, fields: ['slug'] })).data.values).toEqual({ slug: 'big-0' })
+})
+
+test('a singleton never opened gets its entry when a tool that can change it lists it', async () => {
+  const read = await call('list_entries', { type: 'home' })
+  expect(JSON.parse(read.text!).data).toEqual([])
+  expect(read.notice).toBe("Homepage's entry hasn't been made yet. A person makes it by opening it in the admin.")
+
+  const user = { id: userId, email: 'ada@example.com', name: 'Ada' }
+  const drafting = toolContext(app, user, { token: uuidv7() })
+  const listed = JSON.parse((await call('list_entries', { type: 'home' }, drafting)).text!).data
+  expect(listed).toEqual([expect.objectContaining({ type: 'home', version: null })])
+  const saved = await call('update_entry', { id: listed[0].id, values: { headline: 'Welcome' } }, drafting)
+  expect(JSON.parse(saved.text!).data).toMatchObject({ id: listed[0].id, version: 1, values: { headline: 'Welcome' } })
+  // Listed again, it's the same one
+  expect(JSON.parse((await call('list_entries', { type: 'home' }, drafting)).text!).data).toEqual([
+    expect.objectContaining({ id: listed[0].id, version: 1 }),
+  ])
+})
+
+test('over MCP, a token uploads files, and with Publish changes changes their details', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sorlo-tools-'))
+  const storage = {
+    default: 'local',
+    services: { local: () => new FSDriver({ location: root, visibility: 'public' }) },
+  }
+  const withFiles = createApp(db, types, { storage })
+  const user = { id: userId, email: 'ada@example.com', name: 'Ada' }
+  const png = await sharp({ create: { width: 4, height: 4, channels: 3, background: '#0c0' } })
+    .png()
+    .toBuffer()
+  try {
+    const drafting = toolContext(withFiles, user, { token: uuidv7() })
+    expect((await call('upload_media', { name: 'green.png' }, drafting)).error).toBe(
+      'Give either url or data, not both.',
+    )
+    const uploaded = await call('upload_media', { data: png.toString('base64'), name: 'green.png' }, drafting)
+    const file = JSON.parse(uploaded.text!).data
+    expect(file).toMatchObject({ name: 'green.png', mime: 'image/png', width: 4 })
+
+    const change = { files: [{ id: file.id, alt: 'A green square' }] }
+    const unchanged = await call('update_media', change, drafting)
+    expect(JSON.parse(unchanged.text!).data).toEqual([])
+    expect(unchanged.notice).toContain("This token can't do this.")
+
+    const publishing = toolContext(withFiles, user, { token: uuidv7(), publish: true })
+    const changed = await call('update_media', change, publishing)
+    expect(JSON.parse(changed.text!).data).toEqual([expect.objectContaining({ id: file.id, alt: 'A green square' })])
+    expect(changed.notice).toBe('Changed 1 of 1, which shows on the site now.')
+    expect((await call('update_media', change, publishing)).notice).toContain('Nothing to change')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })

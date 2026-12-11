@@ -23,12 +23,14 @@ const access = (scopes: Array<string> = []) => (
     <h2>Access</h2>
     <p>
       {scopes.includes('publish')
-        ? "Reads the site's content as you, saves drafts as you, and publishes as you: it makes entries' drafts live, " +
-          'changes entries of types without drafts, which go live at once, and opens forms made through AI. It never ' +
-          'unpublishes, archives or deletes anything, and never changes media files or forms that take submissions.'
+        ? "Reads the site's content as you, saves drafts and uploads files as you, and publishes as you: it makes " +
+          "entries' drafts live, changes entries of types without drafts and files' details, which go live at once, " +
+          'and opens forms made through AI. It never unpublishes, archives or deletes anything, and never changes forms ' +
+          'that take submissions.'
         : scopes.includes('drafts')
-          ? "Reads the site's content as you, and saves drafts as you: changes to entries, and new forms that take no " +
-            'submissions until someone opens them. It never publishes, archives or deletes anything.'
+          ? "Reads the site's content as you, and saves drafts as you: changes to entries, new forms that take no " +
+            'submissions until someone opens them, and files uploaded to the media library, which show nowhere until ' +
+            'a published entry uses them. It never publishes, archives or deletes anything.'
           : "Reads the site's content as you, and can't change anything."}
     </p>
   </section>

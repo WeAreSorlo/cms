@@ -35,7 +35,7 @@ A field can also say what the CMS needs of a value that links within it, or that
 | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `links`         | `(value, schema)` giving `{ entries, media }`, the IDs the value links to, which `entry_relations` records, so Used by lists the entry                                             |
 | `resolve`       | `(value, schema, found)` giving the value as `with` returns it, from `found.entries` and `found.media`, the linked entries and files by ID. A field with it is one `with` can name |
-| `deliver`       | `(value, schema, found)` giving what the API returns in place of the value, such as HTML, with what its `links` link to in `found`                                        |
+| `deliver`       | `(value, schema, found)` giving what the API returns in place of the value, such as HTML, with what its `links` link to in `found`                                                 |
 | `deliveredType` | Like `typeValue`, the TypeScript type of what `deliver` returns, for `sorlo types pull`                                                                                            |
 
 The server checks and types values with `fields`, as it does Sorlo Forms' own inputs, so saves, type files, `sorlo types pull` and the [assistant](assistant.md)'s field types all take them. It never imports `admin`, so an editor and its browser-only code stay out of the server. The admin's build imports each field by its name, so a module without one fails the build, naming it.

@@ -14,6 +14,7 @@ import type {
   MigrationListing,
   MigrationRun,
   Person,
+  PersonRef,
   PersonalToken,
   ReceivedSubmission,
   SharedGroup,
@@ -43,8 +44,8 @@ export interface Entry {
   publishedAt: string
 }
 
-// A file in the media library, as the API returns it and with() resolves a media field. createdBy, the id of who
-// uploaded it, comes to those who can see people, with a session or a personal token.
+// A file in the media library, as the API returns it and with() resolves a media field. createdBy, who uploaded it,
+// comes to those who can see people, with a session or a personal token.
 export interface Media {
   id: string
   name: string
@@ -57,7 +58,7 @@ export interface Media {
   url: string
   createdAt: string
   updatedAt: string
-  createdBy?: string | null
+  createdBy?: PersonRef | null
 }
 
 // Each content type's entry, by type name, filled in by the pulled file through module augmentation
@@ -100,8 +101,8 @@ export interface SorloForm {
   createdAt: string
   updatedAt: string
   // Who made and last changed it, for those who can see people
-  createdBy?: string | null
-  updatedBy?: string | null
+  createdBy?: PersonRef | null
+  updatedBy?: PersonRef | null
 }
 
 // A submission as the CMS stored it
@@ -158,8 +159,8 @@ export interface Editing {
   publishedVersion: number | null
   archivedAt: string | null
   // Who made and last changed it, for those who can see people
-  createdBy?: string | null
-  updatedBy?: string | null
+  createdBy?: PersonRef | null
+  updatedBy?: PersonRef | null
 }
 
 // An entry as a read with status=draft gives it: its draft, with the editor's fields
@@ -690,6 +691,8 @@ export function createClient<Preview extends boolean = false, Types extends obje
         body.append('file', file, name)
         return request('POST', '/v1/media', body)
       },
+      // One file the CMS fetches from a URL, checked by its content, named as the URL ends unless named
+      uploadFrom: (url: string, name?: string): Promise<Written<Media>> => request('POST', '/v1/media', { url, name }),
       // Changes the details given, keeping the others
       update: (
         media: string,

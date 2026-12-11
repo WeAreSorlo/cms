@@ -19,6 +19,7 @@ import { GroupEditor, GroupList } from './groups'
 import { KeyEditor, KeyList, KeyPage } from './keys'
 import { MediaLibrary } from './media'
 import { MigrationsPage } from './migrations'
+import { SearchPage } from './search'
 import { Shell } from './shell'
 import './theme.scss'
 import { TokenForm, TokenList, TokenPage } from './tokens'
@@ -54,8 +55,9 @@ const ChatPage = lazy(() => import('./assistant').then((module) => ({ default: m
 
 // The page for the URL's hash, such as #/types/blog, #/types/blog/bulk/<id>,<id>, #/entries/<id>,
 // #/entries/<id>/versions/<number>, #/media, #/forms/<id>/inbox, #/automations/<id>/runs, #/migrations, #/keys/<id>,
-// #/users/<id>, #/account, #/account/tokens/<id> with MCP on, #/chat?id=<id> with the assistant on, or #/schema/blog
-// and #/groups/seo in the type editor. A list's search and filters follow its path, as in #/types/blog?search=lamp.
+// #/users/<id>, #/account, #/account/tokens/<id> with MCP on, #/chat?id=<id> with the assistant on, #/search?q=lamp, or
+// #/schema/blog and #/groups/seo in the type editor. A list's search and filters follow its path, as in
+// #/types/blog?search=lamp.
 function Page({
   hash,
   types,
@@ -115,6 +117,7 @@ function Page({
   }
   if (section === 'groups') return <GroupList groups={groups} editable={editable} />
   if (section === 'migrations') return <MigrationsPage editable={editable} />
+  if (section === 'search') return <SearchPage query={query} types={types} />
   if (section === 'media') return <MediaLibrary query={query} />
   if (section === 'forms' && name === 'new') return <FormEditor key='new' />
   if (section === 'forms' && name && isView(action)) return <Inbox key={`${name}/${action}`} id={name} view={action} />

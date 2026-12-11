@@ -203,6 +203,33 @@ pre {
   }
 }
 
+// What follows the nav's search, Assistant when it's on, sits as far from it as the group's edge does
+.cms-nav li:has(> .cms-nav__search) + li {
+  margin-top: var(--sorlo-size-2);
+}
+
+// The nav's search, as tall as its links, with its icon inside the box
+.cms-nav__search {
+  position: relative;
+  display: flex;
+  align-items: center;
+
+  svg {
+    position: absolute;
+    z-index: 1;
+    left: var(--sorlo-size-2);
+    color: var(--cms-muted);
+    pointer-events: none;
+  }
+
+  // Past core's own padding for inputs
+  .cms-nav & .sorlo-input {
+    flex: 1;
+    min-width: 0;
+    padding-left: calc(var(--sorlo-size-2) * 2 + 16px);
+  }
+}
+
 .cms-nav__list {
   flex: 1;
   min-height: 0;

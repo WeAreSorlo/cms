@@ -175,7 +175,8 @@ export function mcpRoutes(
     const server = new McpServer({ name: 'sorlo', version }, { instructions: instructions(access) })
     // A file's details change on the site once applied, which over MCP has no one to apply them
     const offered = tools.filter(
-      (tool) => !tool.assistantOnly && (writes || !tool.changes) && (publishes || !tool.publishes),
+      (tool) =>
+        !tool.assistantOnly && (writes || !tool.changes) && (publishes || !(tool.publishes || tool.liveOverMcp)),
     )
     for (const tool of offered) {
       const config = {
@@ -187,7 +188,7 @@ export function mcpRoutes(
               readOnlyHint: false,
               destructiveHint: tool.changes.destructive,
               idempotentHint: tool.changes.idempotent,
-              openWorldHint: !!tool.publishes,
+              openWorldHint: !!(tool.publishes || tool.liveOverMcp),
             }
           : { readOnlyHint: true, openWorldHint: false },
       }

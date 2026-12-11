@@ -7,14 +7,17 @@ import { page } from './embed'
 import { addEvents } from './events'
 import { type HookArgs, Refusal, type SiteHooks, Write, refusedReport } from './hooks'
 import {
+  BothNamed,
   Delivered,
   EntryRow,
   StatusRow,
   deliveredEntries,
   entryIds,
   listEntries,
+  nameOf,
   pageOf,
   parseQuery,
+  personOf,
   searchEntries,
   toAdminEntry,
   toEntry,
@@ -374,6 +377,7 @@ export async function readVersion(
   const version = await db
     .selectFrom('entry_versions')
     .selectAll()
+    .select(nameOf('created_by', 'entry_versions'))
     .where('entry_id', '=', entry.id)
     .where('number', '=', number)
     .executeTakeFirst()
@@ -396,7 +400,7 @@ export async function readVersion(
     number: version.number,
     values,
     parentId: version.parent_id,
-    createdBy: version.created_by,
+    createdBy: personOf(version.created_by, version.created_by_name),
     createdAt: version.created_at,
   }
 }
@@ -1469,8 +1473,10 @@ export function entryRoutes(
 
     await transaction(c.var.db, async (trx) => {
       // The whole tree, rather than leaving its descendants to the cascade, so each one gets its event
-      const { rows } = await sql<EntryRow>`${tree([row.id])}
-        delete from entries using tree where entries.id = tree.id returning entries.*
+      const { rows } = await sql<EntryRow & BothNamed>`${tree([row.id])}
+        delete from entries using tree where entries.id = tree.id returning entries.*,
+          (select name from users where users.id = entries.created_by) as created_by_name,
+          (select name from users where users.id = entries.updated_by) as updated_by_name
       `.execute(trx)
       // As they were left: archived, so not live, and with their versions gone
       const gone = rows.map((row) => ({ ...row, published_at: null, published_version: null, version: null }))

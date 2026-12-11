@@ -205,7 +205,9 @@ test('only a Publish token, where the site allows it, gets the tools that publis
     [publishing, drafter],
   ] as const) {
     const some = await offered(app, secret)
-    expect(some.names).toEqual(tools.filter((tool) => !tool.assistantOnly && !tool.publishes).map((tool) => tool.name))
+    expect(some.names).toEqual(
+      tools.filter((tool) => !tool.assistantOnly && !tool.publishes && !tool.liveOverMcp).map((tool) => tool.name),
+    )
     expect(some.instructions).toContain('Nothing here publishes, unpublishes, archives or deletes anything.')
   }
 

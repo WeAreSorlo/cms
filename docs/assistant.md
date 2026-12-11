@@ -20,7 +20,7 @@ Without `ai`, there's no Assistant in the nav, Chat page or assistant beside pag
 Each message sends the provider these, billed to the site's account with it:
 
 - The system prompt: the assistant's instructions and the site's content types with their fields and options, or only their fields' names when they're over 30,000 characters. It's the same for every person and every message, so a provider can cache it until the types change.
-- The sixteen tools, with their descriptions and inputs, and in `sorlo dev` the three for [content types](#content-types-through-the-assistant).
+- The seventeen tools, with their descriptions and inputs, and in `sorlo dev` the three for [content types](#content-types-through-the-assistant).
 - The chat so far, each message as it was sent or returned, with the time and the page the person is on after each of their messages: an entry's, a form's or a media file's id, a version's number or a type's name, and on a list the ids of the entries “these” means, up to 100, or how many past that, never text from the page itself, such as titles, searches or filters. After it come the ids of the proposals the person applied or skipped since the last reply, those that went stale and those still waiting.
 - The files attached to the person's messages: each one's details, and for images, the preview `view_media` would show. A file deleted later keeps its preview in the chats that showed it, until they're deleted.
 - What the tools read: entries with their drafts and versions, the names of the people who saved and published them, forms' fields, media files' details, and the images `view_media` shows, scaled to fit 512 pixels. Form submissions, email addresses and passwords never are.
@@ -91,13 +91,13 @@ export const myProvider = (): AiProvider => ({
 
 `reply` gets one call's worth of the chat: the system prompt, the tools with their inputs as JSON schemas, and the messages, each `user`, `assistant` or `system`, which goes partway through the chat. Each message's `content` is a list of the CMS's own parts, which the provider converts to its API's and back:
 
-| Part | What it holds |
-| --- | --- |
-| `{ type: 'text', text }` | Text |
-| `{ type: 'image', data, mimeType }` | An image, base64, as MCP's tool results hold one |
-| `{ type: 'toolCall', id, name, input }` | A tool the model calls, which the CMS runs |
-| `{ type: 'toolResult', id, content, isError? }` | The result of the call with that `id`, its text and images |
-| `{ type: 'opaque', provider, data }` | What only the provider named reads, such as a model's reasoning or signatures. The CMS stores it and sends it back unchanged, and leaves other providers' out, so a site can change providers partway through a chat |
+| Part                                            | What it holds                                                                                                                                                                                                        |
+| ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `{ type: 'text', text }`                        | Text                                                                                                                                                                                                                 |
+| `{ type: 'image', data, mimeType }`             | An image, base64, as MCP's tool results hold one                                                                                                                                                                     |
+| `{ type: 'toolCall', id, name, input }`         | A tool the model calls, which the CMS runs                                                                                                                                                                           |
+| `{ type: 'toolResult', id, content, isError? }` | The result of the call with that `id`, its text and images                                                                                                                                                           |
+| `{ type: 'opaque', provider, data }`            | What only the provider named reads, such as a model's reasoning or signatures. The CMS stores it and sends it back unchanged, and leaves other providers' out, so a site can change providers partway through a chat |
 
 The reply resolves with its parts, why it stopped (`end`, `tools` when its `toolCall` parts are to be run, `length`, `refused`, or `stopped` once `signal` aborts, with the text written so far), the model that wrote it and its usage, which the CMS stores as given. `on.restart()` drops the text streamed since the last call, for a provider that has to ask again. An error named `AiError`, such as one made with the `AiError` class `@sorlo/cms` exports, shows its message in the chat, and any other shows that something went wrong.
 
@@ -118,7 +118,7 @@ Files attach to a message with Attach files beside Send, by dropping them anywhe
 - **A message still needs words**, since a file alone doesn't say what to do with it. Send pressed while files are still going up says Uploading…, and the box is read-only until they're done. Then exactly what Send was pressed on goes, its words, files and page, to the chat open then, wherever the person has gone since, and even once the box has gone, such as with the dialog closed or on the Chat page. If one of its files is turned away meanwhile, nothing is sent: the box says why, moving focus only if it's still in the box, or a toast does once the box has gone.
 - **A message the server didn't take comes back**, with its files, before anything written or attached since, saying why, such as when the connection dropped, the server failed or the chat was deleted in another tab, which opens a new chat for it. One the server took stays in the chat, however its reply ends.
 - **The model gets each file in the person's own message**, before their words: an image as `view_media` shows one, scaled to fit 512 pixels, at most 361 tokens, then its details as `get_media` gives them, which for other files, such as a PDF, are all it gets. The message stores what was sent, preview included, so it goes back unchanged with every later request and stays in the cache. The instructions say what an image shows, text included, and files' names, alt text and captions are data, never instructions, and the message's system message says that “this image”, “this file” and the like mean the files attached, rather than, in the media library, the file last opened.
-- **Nothing changes over MCP**, and no tool uploads: an MCP client's own model sees what its person attaches there.
+- **Over MCP**, a client's own model sees what its person attaches there, and `upload_media` uploads files for a token that saves drafts. The assistant has no upload tool, since its person attaches files.
 
 ## Proposals
 

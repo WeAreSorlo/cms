@@ -35,3 +35,7 @@ export default defineConfig({
 - Files are public at `/media/<id>/<name>`, since `<img>` can't send an API key. They're found by ID, so a URL can't reach outside the disk, and any name after the ID serves the same file, so renaming breaks no links. Downloads take the file's own name, whatever the URL ends in. They're served with `nosniff`, and in ranges of bytes for video and audio players.
 - Pictures, video, audio and PDFs open in the browser's own viewers. Every other file, such as an SVG or an XML file, is served with `Content-Security-Policy: sandbox`, so a script in it can't run, even when its URL is opened on its own. A frontend that puts an SVG's markup into its own page loses that, so show SVGs with `<img>`.
 - Deleting a file removes it from its disk too.
+
+## Uploading from a URL
+
+`POST /v1/media` with JSON, `{ url, name }`, uploads a file the CMS fetches from `url`, as `cms.media.uploadFrom()` and MCP's `upload_media` do. It's checked as any upload is, against `types` and `maxFileSize`, and named `name`, or as the URL ends. The fetch reaches only the networks [webhooks](automations.md#webhooks) may, so loopback, private and link-local addresses, cloud metadata services among them, are refused unless `webhooks.allowNetworks` lists them. A name is checked by the address it resolves to, and the request goes to that address, following up to three redirects, each checked the same way, within 30 seconds.

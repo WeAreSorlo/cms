@@ -8,7 +8,7 @@ import { Database, isUuid, uuidv7 } from './db'
 import { idsOf } from './fields'
 import { imageOf, toAdminMedia } from './media'
 import { Proposal, proposals } from './proposals'
-import { StatusRow, listEntries, parseQuery, withStatus } from './query'
+import { StatusRow, listEntries, mediaFiles, parseQuery, withStatus } from './query'
 import { serverInputs } from './relations'
 import { chatSendSchema, chatTitleSchema, maxNamed } from './schemas'
 import { Tool, ToolContext, ToolReply, callTool, maxReply, tools } from './tools'
@@ -148,7 +148,8 @@ const specOf = (tool: Tool) => {
 
 // The tools offered with the type editor on, or without it, in tools.ts's order, which never changes in a process, so
 // they cache. None publishes, since here only the person's Apply and publish does.
-const offeredTools = (editable: boolean) => tools.filter((tool) => !tool.publishes && (editable || !tool.editorOnly))
+const offeredTools = (editable: boolean) =>
+  tools.filter((tool) => !tool.publishes && !tool.mcpOnly && (editable || !tool.editorOnly))
 
 // The tools as the provider is given them without the type editor, as outside sorlo dev
 export const toolSpecs = offeredTools(false).map(specOf)
@@ -628,7 +629,7 @@ export function chatRoutes(
     const chat = await readable(c)
     const rows = await messagesOf(chat.id)
     const ids = [...new Set(rows.flatMap((row) => row.files ?? []))]
-    const found = ids.length ? await db.selectFrom('media').selectAll().where('id', 'in', ids).execute() : []
+    const found = ids.length ? await mediaFiles(db).selectAll().where('id', 'in', ids).execute() : []
     const files = new Map(found.map((row) => [row.id, toAdminMedia(row, origin(c))]))
     const messages = display(rows, types, await changes.byCall(chat.id), files)
     return c.json({ data: { ...toChat(chat), user: { id: chat.user_id, name: chat.user_name }, messages } })
@@ -701,7 +702,7 @@ export function chatRoutes(
   // shows one, then each file's details as get_media gives them. Undefined when one has been deleted since it was
   // checked.
   const attached = async (ids: Array<string>, base: string) => {
-    const rows = ids.length ? await db.selectFrom('media').selectAll().where('id', 'in', ids).execute() : []
+    const rows = ids.length ? await mediaFiles(db).selectAll().where('id', 'in', ids).execute() : []
     const blocks: Array<AiPart> = []
     for (const id of ids) {
       const row = rows.find((row) => row.id === id)

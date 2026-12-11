@@ -98,11 +98,11 @@ export const tokenScopesField = (publish: boolean): FieldSchema => ({
   label: 'Permissions',
   type: 'checkbox',
   instructions:
-    "Every token reads the site's content as you. Save drafts also saves changes to entries as drafts, and makes " +
-    'new forms that take no submissions until someone opens them. ' +
+    "Every token reads the site's content as you. Save drafts also saves changes to entries as drafts, makes " +
+    'new forms that take no submissions until someone opens them, and uploads files to the media library. ' +
     (publish
-      ? 'Publish changes also puts changes on the live site, and includes Save drafts. Neither unpublishes, archives ' +
-        'or deletes anything.'
+      ? "Publish changes also puts changes on the live site, files' details included, and includes Save drafts. " +
+        'Neither unpublishes, archives or deletes anything.'
       : 'It never publishes, archives or deletes anything.'),
   options: { choices: publish ? tokenScopes : tokenScopes.filter(({ value }) => value !== 'publish') },
 })

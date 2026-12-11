@@ -1,11 +1,22 @@
 import { MediaOptions, Storage, defaultMediaTypes } from '.'
 import { type ApiEnv, allow, origin, peopleFor, userId, writeOf } from './access'
+import { download, webhookNetworks } from './actions'
 import { inputs, pickValues, validateServerValues } from './core'
 import { Database, isUuid, transaction, uuidv7 } from './db'
 import { addEvents } from './events'
 import { allows } from './fields'
 import { Refusal, type SiteHooks, Write, refusedReport } from './hooks'
-import { MediaRow, listMedia, parseMediaQuery, toAdminEntry, usedBy } from './query'
+import {
+  MediaRow,
+  Named,
+  listMedia,
+  mediaFiles,
+  nameOf,
+  parseMediaQuery,
+  personOf,
+  toAdminEntry,
+  usedBy,
+} from './query'
 import { mediaSchema } from './schemas'
 import { fileTypeFromBuffer, supportedMimeTypes } from 'file-type'
 import { DriveManager } from 'flydrive'
@@ -87,7 +98,10 @@ export const toMedia = (row: MediaRow, origin: string) => ({
   updatedAt: row.updated_at,
 })
 
-export const toAdminMedia = (row: MediaRow, origin: string) => ({ ...toMedia(row, origin), createdBy: row.created_by })
+export const toAdminMedia = (row: MediaRow & Named, origin: string) => ({
+  ...toMedia(row, origin),
+  createdBy: personOf(row.created_by, row.created_by_name),
+})
 
 export type AdminMedia = ReturnType<typeof toAdminMedia>
 
@@ -136,7 +150,13 @@ export async function saveMediaDetails(
   try {
     // Inside the transaction of a write whose before hook makes this one through sorlo, as a savepoint
     const saved = await transaction(db, async (trx) => {
-      const row = await trx.selectFrom('media').selectAll().where('id', '=', id).forUpdate().executeTakeFirst()
+      const row = await trx
+        .selectFrom('media')
+        .selectAll()
+        .select(nameOf('created_by', 'media'))
+        .where('id', '=', id)
+        .forUpdate()
+        .executeTakeFirst()
       if (!row) throw new HTTPException(404)
       guard?.(row)
       let merged = { ...detailValues(row), ...values }
@@ -156,6 +176,7 @@ export async function saveMediaDetails(
         .set({ ...detailsOf(row, merged), updated_at: sql`now()` })
         .where('id', '=', row.id)
         .returningAll()
+        .returning(nameOf('created_by', 'media'))
         .executeTakeFirstOrThrow()
       await addEvents(trx, 'media.updated', [{ media: toAdminMedia(updated, origin) }])
       await during?.(trx)
@@ -209,13 +230,16 @@ export async function imageFrom(bytes: Buffer, mime: string) {
 }
 
 export async function findMedia(db: Kysely<Database>, id: string) {
-  const row = isUuid(id) ? await db.selectFrom('media').selectAll().where('id', '=', id).executeTakeFirst() : undefined
+  const row = isUuid(id) ? await mediaFiles(db).selectAll().where('id', '=', id).executeTakeFirst() : undefined
   if (!row) throw new HTTPException(404)
   return row
 }
 
 // A failed upload, as core's report for a field named file
-const rejected = (message: string) => ({ isValid: false, fields: { file: { isValid: false, messages: [message] } } })
+const rejected = (message: string, field = 'file') => ({
+  isValid: false,
+  fields: { [field]: { isValid: false, messages: [message] } },
+})
 
 // A file's details from its content, as an upload and sorlo import store it, or why it can't be stored: a type the
 // content can't show, or one the media library doesn't take
@@ -248,6 +272,8 @@ export function mediaRoutes(
   }: MediaOptions = {},
   // The site's hooks, which uploads and changes to files' details run
   hooks?: SiteHooks,
+  // Whether an upload from a URL may fetch from an address, as webhooks may connect to it
+  reaches: (address: string) => boolean = webhookNetworks(),
 ) {
   // A type the content can't show would turn away every upload of it
   const unknown = types.filter((type) => ![...supportedMimeTypes, 'image/svg+xml'].some((mime) => allows([type], mime)))
@@ -259,7 +285,7 @@ export function mediaRoutes(
 
   const app = new Hono<ApiEnv>()
   // A file as a request reads it, with who uploaded it for those who can see people
-  const shown = (c: Context<ApiEnv>, row: MediaRow) => peopleFor(c, toAdminMedia(row, origin(c)))
+  const shown = (c: Context<ApiEnv>, row: MediaRow & Named) => peopleFor(c, toAdminMedia(row, origin(c)))
 
   app.get('/v1/media', allow('media.read'), async (c) => {
     const { data, pagination } = await listMedia(c.var.db, parseMediaQuery(c.req.query()))
@@ -274,20 +300,42 @@ export function mediaRoutes(
   const drive = new DriveManager(storage)
   const tooLarge = `The file must be at most ${formatSize(maxFileSize)}.`
 
-  // One file, in the multipart field "file". Its name and type come from the client, so it's checked by its content.
+  // The file a request sends: one in the multipart field "file", or with JSON, { url, name }, one the CMS fetches from a
+  // URL on a network webhooks may reach, named name or as the URL ends. Its name and type come from the client, so
+  // it's checked by its content.
+  const sent = async (c: Context<ApiEnv>) => {
+    if (c.req.header('content-type')?.includes('json')) {
+      const { url, name } = (await c.req.json().catch(() => null)) ?? {}
+      if (typeof url !== 'string' || !URL.canParse(url)) return { problem: 'Give the URL of a file.', field: 'url' }
+      if (name !== undefined && (typeof name !== 'string' || !name.trim())) {
+        return { problem: 'A name must be text.', field: 'name' }
+      }
+      try {
+        const fetched = await download(new URL(url), { reaches, maxBytes: maxFileSize })
+        const last = decodeURIComponent(fetched.url.pathname.split('/').pop() || '') || 'file'
+        return { bytes: fetched.bytes, name: (name as string | undefined)?.trim() || last }
+      } catch (error) {
+        const why = error instanceof Error ? error.message : String(error)
+        return { problem: `The file couldn't be fetched: ${why}`, field: 'url' }
+      }
+    }
+    const { file } = await c.req.parseBody().catch(() => ({}) as Record<string, unknown>)
+    if (!(file instanceof File)) return { problem: 'Choose a file to upload.' }
+    if (file.size > maxFileSize) return { problem: tooLarge }
+    return { bytes: Buffer.from(await file.arrayBuffer()), name: file.name }
+  }
+
   app.post(
     '/v1/media',
-    allow('media'),
+    allow('media.upload'),
     // The multipart boundaries and headers come on top of the file
     bodyLimit({ maxSize: maxFileSize + 64 * 1024, onError: (c) => c.json(rejected(tooLarge), 422) }),
     async (c) => {
-      const { file } = await c.req.parseBody().catch(() => ({}) as Record<string, unknown>)
-      if (!(file instanceof File)) return c.json(rejected('Choose a file to upload.'), 422)
-      if (file.size > maxFileSize) return c.json(rejected(tooLarge), 422)
-
-      const bytes = Buffer.from(await file.arrayBuffer())
+      const file = await sent(c)
+      if (!file.bytes) return c.json(rejected(file.problem!, file.field), 422)
+      const { bytes } = file
       const checked = await checkFile(bytes, file.name, types)
-      if (!checked.file) return c.json(rejected(checked.problem), 422)
+      if (!checked.file) return c.json(rejected(checked.problem, file.field), 422)
       const { ext, ...details } = checked.file
 
       // The key comes from the ID and the real type, so the file's name never reaches the disk
@@ -321,6 +369,7 @@ export function mediaRoutes(
             created_by: userId(c),
           })
           .returningAll()
+          .returning(nameOf('created_by', 'media'))
           .executeTakeFirstOrThrow()
         await addEvents(trx, 'media.created', [{ media: toAdminMedia(row, origin(c)) }])
         await drive.use(disk).put(path, bytes)
@@ -339,7 +388,7 @@ export function mediaRoutes(
 
   // Changes the name, alt text and caption. The name keeps an extension of the type the file was stored as.
   // Only the details sent change, so a change to the others meanwhile stands.
-  app.put('/v1/media/:id', allow('media'), async (c) => {
+  app.put('/v1/media/:id', allow('media.update'), async (c) => {
     const row = await findMedia(c.var.db, c.req.param('id'))
     const body = await c.req.json().catch(() => ({}))
     const sent: Record<string, unknown> = typeof body === 'object' && body !== null && !Array.isArray(body) ? body : {}
@@ -363,7 +412,7 @@ export function mediaRoutes(
   // shortcut: a save that links the file while it's being deleted can slip past the check, lock it when that matters
   // shortcut: only drafts' links count, so a live copy can keep one its draft has dropped, which with() then leaves out;
   // record live copies' links in entry_relations too when that matters
-  app.delete('/v1/media/:id', allow('media'), async (c) => {
+  app.delete('/v1/media/:id', allow('media.delete'), async (c) => {
     const row = await findMedia(c.var.db, c.req.param('id'))
     const users = (await usedBy(c.var.db, row.id)).length
     if (users) {

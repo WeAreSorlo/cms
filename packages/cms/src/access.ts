@@ -23,7 +23,10 @@ export const actions = [
   // Who made and changed things: people's ids on records, and the version history, which names them
   'people.read',
   'media.read',
-  'media',
+  // Uploading files, changing their details, which goes live at once, since files have no drafts, and deleting them
+  'media.upload',
+  'media.update',
+  'media.delete',
   'forms.read',
   'forms.write',
   'forms.open',
@@ -93,7 +96,9 @@ export const internal: ReadonlySet<Action> = new Set<Action>([
   'entries.archive',
   'people.read',
   'media.read',
-  'media',
+  'media.upload',
+  'media.update',
+  'media.delete',
   'forms.read',
   'forms.write',
   'forms.open',
@@ -121,8 +126,12 @@ export const tokenActions = (scopes: Array<string>, publish: boolean) =>
     'forms.read',
     'types',
     'people.read',
-    ...(scopes.includes('drafts') ? (['entries.create', 'entries.update', 'forms.write'] as const) : []),
-    ...(publish && scopes.includes('publish') ? (['entries.publish', 'forms.open'] as const) : []),
+    // A new file shows nowhere until an entry that uses it is published
+    ...(scopes.includes('drafts')
+      ? (['entries.create', 'entries.update', 'forms.write', 'media.upload'] as const)
+      : []),
+    // A file's details go live at once, as a publish does
+    ...(publish && scopes.includes('publish') ? (['entries.publish', 'forms.open', 'media.update'] as const) : []),
   ])
 
 // A key reads what's live, and with its scopes drafts, the types and unlimited submissions

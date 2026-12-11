@@ -11,7 +11,7 @@ import {
   validateServerValues,
 } from './core'
 import { Database, isUuid, uuidv7 } from './db'
-import { RunRow, listRuns, parseRunQuery } from './query'
+import { BothNamed, RunRow, listRuns, nameOf, parseRunQuery, personOf } from './query'
 import { automationSchema } from './schemas'
 import type { ContentType } from './types'
 import type { ConditionGroup } from '@sorlo/forms'
@@ -26,14 +26,14 @@ type AutomationRow = Selectable<Database['automations']>
 // Core checks conditions on a field, so an automation's are checked as a field's would be
 const asField = (conditions: Array<ConditionGroup>) => ({ type: 'automation', name: 'automation', conditions })
 
-export const toAutomation = (row: AutomationRow) => ({
+export const toAutomation = (row: AutomationRow & BothNamed) => ({
   id: row.id,
   name: row.name,
   triggers: row.triggers,
   conditions: row.conditions,
   actions: row.actions,
-  createdBy: row.created_by,
-  updatedBy: row.updated_by,
+  createdBy: personOf(row.created_by, row.created_by_name),
+  updatedBy: personOf(row.updated_by, row.updated_by_name),
   createdAt: row.created_at,
   updatedAt: row.updated_at,
 })
@@ -101,7 +101,12 @@ export function automationRoutes(db: Kysely<Database>, types: Map<string, Conten
 
   const find = async (id: string) => {
     const row = isUuid(id)
-      ? await db.selectFrom('automations').selectAll().where('id', '=', id).executeTakeFirst()
+      ? await db
+          .selectFrom('automations')
+          .selectAll()
+          .select([nameOf('created_by', 'automations'), nameOf('updated_by', 'automations')])
+          .where('id', '=', id)
+          .executeTakeFirst()
       : undefined
     if (!row) throw new HTTPException(404)
     return row
@@ -119,11 +124,13 @@ export function automationRoutes(db: Kysely<Database>, types: Map<string, Conten
           .set({ ...saved, updated_at: sql`now()` })
           .where('id', '=', existing.id)
           .returningAll()
+          .returning([nameOf('created_by', 'automations'), nameOf('updated_by', 'automations')])
           .executeTakeFirstOrThrow()
       : await db
           .insertInto('automations')
           .values({ ...saved, id: uuidv7(), created_by: user })
           .returningAll()
+          .returning([nameOf('created_by', 'automations'), nameOf('updated_by', 'automations')])
           .executeTakeFirstOrThrow()
     return c.json({ data: toAutomation(row) }, existing ? 200 : 201)
   }
@@ -140,7 +147,12 @@ export function automationRoutes(db: Kysely<Database>, types: Map<string, Conten
           : undefined
     if (formId !== undefined && !form) throw new HTTPException(404)
 
-    const rows = await db.selectFrom('automations').selectAll().orderBy('name').execute()
+    const rows = await db
+      .selectFrom('automations')
+      .selectAll()
+      .select([nameOf('created_by', 'automations'), nameOf('updated_by', 'automations')])
+      .orderBy('name')
+      .execute()
     return c.json({ data: rows.filter((row) => !form || runsFor(row, form)).map(toAutomation) })
   })
 

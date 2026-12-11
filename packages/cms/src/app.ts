@@ -7,8 +7,10 @@ import type {
   Preview,
   Storage,
   VersionOptions,
+  WebhookOptions,
 } from '.'
 import { type ApiEnv, allow, bearerOf, can, principals } from './access'
+import { webhookNetworks } from './actions'
 import type { AiProvider } from './ai'
 import { automationRoutes } from './automations'
 import { chatRoutes } from './chats'
@@ -58,6 +60,8 @@ export interface AppOptions {
   storage?: Storage
   // What the media library takes, and how it serves files
   media?: MediaOptions
+  // The networks webhooks may reach, from sorlo.config.ts, which uploads from a URL may fetch from too
+  webhooks?: WebhookOptions
   // How deep the delivery API's with resolves links
   delivery?: DeliveryOptions
   // Who can use the public form routes, and how often
@@ -98,6 +102,7 @@ export function createApp(
     editor,
     storage,
     media,
+    webhooks,
     delivery,
     forms,
     versions,
@@ -268,7 +273,7 @@ export function createApp(
   app.route('/v1', automationRoutes(db, types))
   app.route('/v1', keyRoutes(db))
   app.route('/v1', userRoutes(db, people))
-  app.route('/', mediaRoutes(storage, media, hooks))
+  app.route('/', mediaRoutes(storage, media, hooks, webhookNetworks(webhooks?.allowNetworks)))
 
   // AI clients work with the site's content as a person, with a token that person made
   if (mcp) {

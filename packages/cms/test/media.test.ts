@@ -114,7 +114,7 @@ test('uploads an image, stores it under its ID and serves it at its URL', async 
     url: `http://localhost/media/${body.data.id}/Team%20photo.png`,
     createdAt: expect.any(String),
     updatedAt: expect.any(String),
-    createdBy: userId,
+    createdBy: { id: userId, name: 'Ada' },
   })
   expect(await stored()).toEqual([`${body.data.id}.png`])
 

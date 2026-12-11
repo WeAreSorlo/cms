@@ -105,7 +105,7 @@ test('a save that names its version is refused once someone else has saved since
 test('a preview key reads drafts without the people behind them, and never their versions', async () => {
   const { body } = await call('POST', '/types/blog/entries', { cookie }, post('Previewed'))
   const id = body.data.id
-  expect(body.data.createdBy).toEqual(expect.any(String))
+  expect(body.data.createdBy).toEqual({ id: expect.any(String), name: expect.any(String) })
 
   const preview = { token: await createApiKey(db, 'Previews', ['preview']) }
   const draft = (await call('GET', `/entries/${id}?status=draft`, preview)).body.data

@@ -42,7 +42,7 @@ export interface VersionValues {
   number: number
   values: Record<string, unknown>
   parentId: string | null
-  createdBy: string | null
+  createdBy: PersonRef | null
   createdAt: string
 }
 
@@ -109,7 +109,7 @@ export interface TypeMigration {
 export interface FormVersion {
   number: number
   fields: Array<FieldLike>
-  createdBy?: string | null
+  createdBy?: PersonRef | null
   createdAt: string
 }
 
@@ -133,8 +133,8 @@ export interface Automation {
   triggers: Array<string>
   conditions: unknown
   actions: Array<Record<string, unknown>>
-  createdBy: string | null
-  updatedBy: string | null
+  createdBy: PersonRef | null
+  updatedBy: PersonRef | null
   createdAt: string
   updatedAt: string
 }

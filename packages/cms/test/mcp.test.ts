@@ -193,7 +193,7 @@ test("a client lists the tools and calls them, as the token's maker, and the tok
   expect(read.isError).toBeFalsy()
   expect(JSON.parse((read.content as Array<{ text: string }>)[0].text).data).toMatchObject({
     id: created.body.data.id,
-    createdBy: userId,
+    createdBy: { id: userId, name: 'Ada' },
     values: { title: 'Desk lamp' },
   })
 

@@ -323,7 +323,7 @@ test('sorlo reads and writes as the person, through the same checks and hooks, s
           const { data } = await sorlo.entry(entry!.id).save({
             values: { ...found.values, minutes: ((found.values.minutes as number) ?? 0) + 1 },
           })
-          calls.push(`updated by ${data.updatedBy === user!.id} to ${data.values.minutes}`)
+          calls.push(`updated by ${data.updatedBy?.id === user!.id} to ${data.values.minutes}`)
           const where = [[{ field: 'values.title', op: '=', value: 'Hello' }]]
           const listed = await sorlo.entries('notes').drafts().query({ where }).paginate()
           calls.push(`listed ${listed.data.length}`)
