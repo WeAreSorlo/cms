@@ -1,6 +1,6 @@
 {
   "name": "@sorlo/field-lexical",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A rich text field for Sorlo Forms and the Sorlo CMS, on Lexical",
   "keywords": [
     "lexical",

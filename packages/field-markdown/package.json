@@ -1,6 +1,6 @@
 {
   "name": "@sorlo/field-markdown",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A Markdown field for Sorlo Forms and the Sorlo CMS: a textarea with format buttons and a preview",
   "keywords": [
     "markdown",

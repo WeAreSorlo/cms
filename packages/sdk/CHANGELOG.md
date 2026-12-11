@@ -1,5 +1,29 @@
 # @sorlo/sdk
 
+## 0.4.0
+
+### Minor Changes
+
+- 28b7dfc: Filters and sorts reach further.
+
+  - **Paths.** They reach inside groups, as `values.seo.title`. Through relationship and media fields they reach what a field links to, as `values.author.values.name` or `values.cover.mime`. A list of links matches when any of them does. Links reach only what the read can see, and a path goes through at most `delivery.maxDepth` links.
+  - **`like` is now `contains`,** and `not like` is `not contains`, since they match text anywhere, with `%` and `_` as themselves.
+  - **Case.** Every comparison heeds case, `contains` included, which ignored it before. A condition with `"ignoreCase": true` ignores it, on `=`, `!=`, `in`, `not in`, `contains`, `not contains`, `starts with` and `ends with`, for text.
+  - **New operators.** `starts with` and `ends with` match text at its start or end. `includes` and `not includes` find one value in a list, such as an ID among a relationship's IDs or a checkbox's choice.
+  - **Negation.** A group can hold `{ "not": [[…]] }`, which matches what its own groups don't.
+  - **`publishedAt`** can be filtered and sorted by.
+  - **Page size.** The new `delivery.maxPerPage` setting, 100 by default, caps `perPage` on every list. Before, `perPage` was always capped at 100.
+  - **`affects` in event data.** Webhooks and automation conditions get `affects` on every entry and media event, which names the types whose replies can hold what changed.
+
+  The SDK types these paths inside groups and through one link, takes `{ ignoreCase: true }` after a text comparison's value, and adds `whereNot()` and `orWhereNot()`. `all()` now takes a page size. The admin's filter lists fields inside groups, sends Starts with, and finds a checkbox's choice exactly.
+
+- 3f2459c: Personal tokens with Save drafts upload files, and with Publish changes change files' details, which go live at once, through the API and MCP's new `upload_media` and `update_media`, while only a person deletes them. The `media` permission splits into `media.upload`, `media.update` and `media.delete`. `POST /v1/media` also takes `{ url, name }`, fetching the file from a network webhooks may reach, as `cms.media.uploadFrom()` does. `createdBy` and `updatedBy` on entries, media, forms, automations and versions are `{ id, name }`, so a token sees who made and changed things by name. MCP's `list_entries` makes a singleton's entry the first time it's listed, as opening it in the admin does, so AI can change one nobody has opened. The admin's nav has a search box, which opens a Search page across every type's drafts, with Replace in its panel.
+- e1789dc: One API for every client. The admin API under `/api` and the delivery API merge into one set of routes under `/v1`, and what a request can do depends on its credential: a session acts as its person, a personal token as its maker within its permissions, and an API key reads only. Personal tokens now work on every route while `mcp` is on, and AI's limits hold on each one. Entry lists move to `/v1/types/:type/entries`, one entry to `/v1/entries/:id` or `/v1/types/:type/entries/:id`, and reads take `status=published|draft` and `values=delivered|stored`, with the editor's fields on drafts. Who made and changed things, people's ids on records and the version history, come only to sessions and tokens, never to API keys. Form submissions post to `/v1/forms/:form/submissions`, the types to pull are at `/v1/types.ts`, and sign-in is under `/v1/session`. A save can send `version` to be refused with a 409 once someone else has saved.
+
+  The SDK covers the whole API: `drafts()`, `stored()`, `archived()`, `query()`, `ids()`, `find()`, `bySlug()` and `byUri()` on queries, writes on `cms.entries(type)` and `cms.entry(id)`, and `cms.media`, `cms.forms`, `cms.submissions`, `cms.types` and the admin's other areas. Writes, `submit()` included, resolve `{ data, warnings }`, and a `SorloError` on a 422 carries its `report`. The admin works through it.
+
+  The server works through the SDK too, in its own process. MCP's tools read and write through the API as their token, the assistant reads through it and its Apply saves through it as the person, and hooks get `sorlo`, an SDK client acting as the person making the change, which only reads when there's no person, and `system`, which acts as no one for the site's own writes, in place of the `sorlo` API and its `skipPermissions`. A hook's writes still go in its write's transaction. New routes serve what the tools did on their own: `GET /v1/search` finds text across types, and `POST /v1/replace` replaces it in drafts, as `cms.search()` and `cms.replace()`. A new entry or form can bring its own id, bulk saves take a `version` for each entry, `PUT /v1/media/:id` changes only the details sent, and `cms.media.file()` reads a file.
+
 ## 0.3.0
 
 No changes in this release.
