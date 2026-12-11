@@ -12,13 +12,14 @@ const cms = createClient({ url: process.env.SORLO_URL!, token: process.env.SORLO
 const posts = await cms
   .entries('blog')
   .where('values.featured', '=', true)
-  .orWhere('values.title', 'like', 'release')
+  .orWhere('values.title', 'contains', 'release', { ignoreCase: true })
   .orderBy('values.published_at', 'desc')
   .paginate(10) // { data: EntryBlog[], pagination }
 ```
 
-- Fields and entry properties go by the API's names, such as `values.featured` and `createdAt`. `where` adds a condition to the current group, and `orWhere` starts a new group.
-- `paginate(perPage = 15, page = 1)` replies `{ data, pagination }`, `first()` the first entry or `null`, and `all()` every entry, fetched 100 at a time.
+- Fields and entry properties go by the API's names, such as `values.featured` and `createdAt`, with paths inside groups and through one link typed too, such as `values.seo.title`, `values.author.values.name` and `values.cover.mime`. Paths through more links go through `query()`. `where` adds a condition to the current group, and `orWhere` starts a new group. A comparison of text takes `{ ignoreCase: true }` after its value.
+- `whereNot((q) => q.where(…).orWhere(…))` adds conditions the entries must not match to the current group, and `orWhereNot` starts a group of them, as the API's [`not`](api.md#reading-content) does.
+- `paginate(perPage = 15, page = 1)` replies `{ data, pagination }`, `first()` the first entry or `null`, and `all(perPage = 100)` every entry, fetched a page at a time, up to the CMS's `delivery.maxPerPage`.
 - `with('author', 'cover')` asks for those fields' links to come resolved, and `depth(3)` for how many levels, from 1 to 10. The results are typed to match: after `cms.entries('blog').with('author')`, `post.values.author` is an `EntryAuthors` or null, and its own links are resolved a level less. Without `with`, it stays a `string`. `With<EntryBlog, 'author'>` is that type, for typing a frontend's own functions, and `Media` is a file's.
 - `drafts()` reads drafts with the editor's fields, as `status=draft` does, `stored()` reads values as they're saved, such as rich text as its tree, for editing, and `archived()` reads the archive in place of the entries. `query({ where, order })` takes filters and sorting as the API does, such as a list's. `ids()` resolves the ids of everything the query finds, up to 10,000.
 - `find(id)`, `bySlug(slug)` and `byUri(uri)` resolve one entry of the type, or `null`. `cms.entry(id).get()` reads one of any type, such as a link's, and `get({ drafts: true, stored: true })` its draft.

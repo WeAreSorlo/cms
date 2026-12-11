@@ -244,7 +244,9 @@ export function EntryList({ type, archived = false, query }: { type: ContentType
   const { where, left } = whereOf(
     fields,
     filterOf(list.params),
-    titleField && search ? [{ field: `values.${titleField.name}`, op: 'like', value: search }] : [],
+    titleField && search
+      ? [{ field: `values.${titleField.name}`, op: 'contains', value: search, ignoreCase: true }]
+      : [],
   )
   // A search or filter lists the pages that match on pages of their own, rather than the whole tree
   const ordered = type.structure === 'hierarchical' && !archived && !where.length

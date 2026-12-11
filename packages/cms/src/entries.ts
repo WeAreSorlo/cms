@@ -789,7 +789,7 @@ export function entryRoutes(
   // The site's hooks, which every write here runs
   hooks?: SiteHooks,
   // How deep with resolves links, and the most linked records a reply holds
-  delivery: Required<Omit<DeliveryOptions, 'origins'>> = { depth: 2, maxDepth: 5, maxLinks: 2000 },
+  delivery: Required<Omit<DeliveryOptions, 'origins' | 'maxPerPage'>> = { depth: 2, maxDepth: 5, maxLinks: 2000 },
 ) {
   if (keep !== undefined && (!Number.isInteger(keep) || keep < 1)) {
     throw new Error('versions.keep in sorlo.config.ts needs a whole number from 1.')
@@ -980,7 +980,7 @@ export function entryRoutes(
   app.get('/types/:type/entries', async (c) => {
     const type = typeNamed(c.req.param('type'))
     const read = readOf(c, type)
-    const query = parseQuery(type, c.req.query())
+    const query = parseQuery(type, c.req.query(), c.var.queries, read.draft)
     const archived = c.req.query('archived') === 'true'
     if (archived && !read.draft) throw new HTTPException(400, { message: 'archived needs status=draft.' })
     const { data, pagination } = await listEntries<Delivered>(entriesFrom(c, read.draft, archived), type, query)
@@ -1012,9 +1012,9 @@ export function entryRoutes(
   app.get('/types/:type/entries/ids', async (c) => {
     can(c, 'entries.drafts')
     const type = typeNamed(c.req.param('type'))
-    const query = parseQuery(type, c.req.query())
+    const query = parseQuery(type, c.req.query(), c.var.queries, true)
     const archived = c.req.query('archived') === 'true'
-    const from = c.var.db.selectFrom('entries').where('archived_at', archived ? 'is not' : 'is', null)
+    const from = withStatus(c.var.db).where('archived_at', archived ? 'is not' : 'is', null)
     const data = await entryIds(from, type, query, maxTicked)
     if (!data) {
       const most = maxTicked.toLocaleString('en')
@@ -1237,7 +1237,7 @@ export function entryRoutes(
       throw new HTTPException(400, { message: 'q must be 1 to 200 characters of text to look for.' })
     }
     const names = typesNamed(c.req.query('types')).map((type) => type.name)
-    const { page, perPage } = pageOf(c.req.query())
+    const { page, perPage } = pageOf(c.req.query(), c.var.queries.maxPerPage)
     const from = entriesFrom(c, read.draft).where(sql<SqlBool>`${sql.ref('type')} = any(${names})`)
     const { data, pagination } = await searchEntries<Delivered>(from, text, page, perPage)
     return c.json({ data: await shaped(c, data, read), pagination })

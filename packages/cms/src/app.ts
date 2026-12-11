@@ -118,7 +118,10 @@ export function createApp(
     hooks: hookSettings,
   }: AppOptions = {},
 ) {
-  const { depth = 2, maxDepth = 5, maxLinks = 2000 } = delivery ?? {}
+  const { depth = 2, maxDepth = 5, maxLinks = 2000, maxPerPage = 100 } = delivery ?? {}
+  if (!(Number.isInteger(maxPerPage) && maxPerPage >= 1)) {
+    throw new Error('delivery.maxPerPage in sorlo.config.ts needs a whole number from 1.')
+  }
   const publish = typeof mcp === 'object' && mcp.publish === true
   checkPreviews(previews, types)
   const hooks = hookRuntime(hookSettings, types)
@@ -128,6 +131,7 @@ export function createApp(
   // The database each request goes through: the CMS's own requests can bring a write's transaction
   app.use(async (c, next) => {
     c.set('db', c.env?.sorlo?.db ?? db)
+    c.set('queries', { types, maxDepth, maxPerPage })
     await next()
   })
   // The type editor's saves, which its routes and the assistant's Apply share, so they take turns

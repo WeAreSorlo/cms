@@ -25,8 +25,8 @@ export const sortable = new Set([
   'color',
 ])
 
-// The fields rules can compare: those that sort, and a checkbox's choices. Groups and lists hold no one value, and links
-// hold IDs.
+// The fields rules can compare: those that sort, and a checkbox's choices. Lists hold no one value, and links hold
+// IDs. Groups' own fields are listed by their paths.
 const filterable = new Set([...sortable, 'checkbox'])
 
 // A condition of the list API's where, which takes groups of them joined by OR, each group's all having to match
@@ -34,11 +34,20 @@ export interface Condition {
   field: string
   op: string
   value?: unknown
+  ignoreCase?: boolean
 }
 
-// A type's top-level fields that rules can compare, by the names the list API gives them, such as values.title
-export const entryFields = (fields: Array<FieldSchema>) =>
-  new Map(fields.filter((field) => filterable.has(field.type)).map((field) => [`values.${field.name}`, field]))
+// A type's fields that rules can compare, by the names the list API gives them, such as values.title, and inside
+// groups, values.seo.title, labelled after their group as "SEO › Title"
+export const entryFields = (fields: Array<FieldSchema>, path = 'values.', group = '') =>
+  new Map<string, FieldSchema>(
+    fields.flatMap((field): Array<[string, FieldSchema]> => {
+      const label = `${group}${field.label ?? field.name}`
+      if (field.type === 'group')
+        return [...entryFields(field.options?.fields ?? [], `${path}${field.name}.`, `${label} › `)]
+      return filterable.has(field.type) ? [[`${path}${field.name}`, group ? { ...field, label } : field]] : []
+    }),
+  )
 
 // What core's conditions input lists for them
 export const fieldChoicesOf = (fields: Map<string, FieldSchema>) =>
@@ -67,18 +76,18 @@ function valueOf(field: FieldSchema, text: string) {
 }
 
 // Each of core's operators as conditions of the list API, any of which may match. Those a missing value passes, such as
-// does not equal, also match an empty field, as core's do and SQL's comparisons don't. Starts with has none, since like
-// matches anywhere in the text.
+// does not equal, also match an empty field, as core's do and SQL's comparisons don't. Rules that find text in text
+// ignore case, as a list's search does, while equals heeds it.
 function waysOf(field: string, schema: FieldSchema, operator: unknown, value: unknown): Array<Condition> | undefined {
   const empty = { field, op: 'not exists' }
-  // A checkbox holds a list, whose JSON text holds each choice quoted, so contains finds one there
-  // shortcut: like ignores case, so choices that differ only by case match each other, add a list operator to the API
-  // if a site has some
-  const text = schema.type === 'checkbox' ? JSON.stringify(value) : String(value)
+  // A checkbox holds a list, which includes finds a choice in, and a missing list includes none
+  const list = schema.type === 'checkbox'
+  const text = (op: string) => ({ field, op, value, ignoreCase: true })
   if (operator === 'equals') return [{ field, op: '=', value }]
   if (operator === 'notEquals') return [{ field, op: '!=', value }, empty]
-  if (operator === 'contains') return [{ field, op: 'like', value: text }]
-  if (operator === 'notContains') return [{ field, op: 'not like', value: text }, empty]
+  if (operator === 'contains') return [list ? { field, op: 'includes', value } : text('contains')]
+  if (operator === 'notContains') return list ? [{ field, op: 'not includes', value }] : [text('not contains'), empty]
+  if (operator === 'startsWith') return [text('starts with')]
   if (operator === 'greaterThan') return [{ field, op: '>', value }]
   if (operator === 'lessThan') return [{ field, op: '<', value }]
   if (operator === 'empty') return [empty]

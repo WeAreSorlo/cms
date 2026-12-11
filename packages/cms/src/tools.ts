@@ -32,7 +32,7 @@ import { mediaSchema } from './schemas'
 import { TypeSaver, createId, migrationFor, typeFrom } from './typeEditor'
 import type { ContentType, SharedGroup } from './types'
 import type { FieldSchema, Input, ValidationReport } from '@sorlo/forms'
-import { type EditedEntry, SorloError } from '@sorlo/sdk'
+import { type EditedEntry, SorloError, type Where } from '@sorlo/sdk'
 import { HTTPException } from 'hono/http-exception'
 import { Kysely } from 'kysely'
 import { randomBytes } from 'node:crypto'
@@ -172,19 +172,19 @@ function picker(type: ContentType, fields?: Array<string>) {
       : values
 }
 
-const where = z
-  .array(
-    z
-      .array(
-        z.object({
-          field: z.string(),
-          op: z.enum(operators as [string, ...Array<string>]),
-          value: z.unknown().optional(),
-        }),
-      )
-      .min(1),
-  )
-  .optional()
+const condition = z.object({
+  field: z.string(),
+  op: z.enum(operators as [string, ...Array<string>]),
+  value: z.unknown().optional(),
+  ignoreCase: z.boolean().optional(),
+})
+// A not's groups take the same conditions, which the API checks, so the schema stays flat for every client
+const not = z.object({
+  not: z
+    .array(z.array(z.record(z.string(), z.unknown())).min(1))
+    .describe('Groups of conditions, as where takes them, that an entry must not match.'),
+})
+const where = z.array(z.array(z.union([condition, not])).min(1)).optional()
 const order = z.record(z.string(), z.enum(['asc', 'desc'])).optional()
 const page = z.number().int().min(1).default(1).describe('Which page, from 1.')
 const perPage = (things: string) => z.number().int().min(1).max(50).default(10).describe(`${things} a page, 1 to 50.`)
@@ -799,9 +799,15 @@ export const tools = [
       type: z.string().describe("A content type's name, from list_content_types."),
       where: where.describe(
         'Filters, as groups of conditions: an entry matches when every condition in any one group does. Name one of ' +
-          "the type's top-level fields as values.<name>, or one of id, slug, uri, parentId, position, createdAt and " +
-          "updatedAt. like matches text anywhere in a value, ignoring case, and exists matches a value that isn't " +
-          'empty. Such as [[{"field":"values.title","op":"like","value":"lamp"}]].',
+          "the type's fields as values.<name>, a field in a group as values.<group>.<name>, and through a " +
+          'relationship or media field, what it links to as a query of that type or of media names it, such as ' +
+          'values.author.values.name or values.cover.mime, a list of links matching when any does. Or name one of ' +
+          'id, slug, uri, parentId, position, createdAt, updatedAt and publishedAt. contains matches text anywhere in ' +
+          'a value, and starts with and ends with at its start or end. Every comparison heeds case unless the ' +
+          'condition has "ignoreCase": true, which =, !=, in, not in and those three take on text. ' +
+          "includes finds one value in a list, such as an ID in a relationship's or a checkbox's choice, and exists " +
+          'matches a value that isn\'t empty. {"not":[[…]]} in a group matches the entries its own groups don\'t. ' +
+          'Such as [[{"field":"values.title","op":"contains","value":"lamp","ignoreCase":true}]].',
       ),
       order: order.describe(
         'Sorting by the names where takes, such as {"updatedAt":"desc"}. In the order they were made if left out.',
@@ -815,7 +821,11 @@ export const tools = [
       const { cms, types } = context
       const type = typeNamed(types, input.type)
       const pick = picker(type, input.fields)
-      const query = cms.entries(type.name).drafts().stored().query({ where: input.where, order: input.order })
+      const query = cms
+        .entries(type.name)
+        .drafts()
+        .stored()
+        .query({ where: input.where as Where | undefined, order: input.order })
       if (input.archived) query.archived()
       const { data, pagination } = await query.paginate(input.perPage, input.page)
       // A singleton's one entry is made the first time it's opened, as the admin's editor does, which a tool that can
@@ -965,7 +975,7 @@ export const tools = [
       page,
       perPage: perPage('Files'),
     }),
-    run: async ({ cms }, input) => cms.media.list(input),
+    run: async ({ cms }, input) => cms.media.list({ ...input, where: input.where as Where | undefined }),
     instead: () => 'Ask again with a smaller perPage.',
   }),
 

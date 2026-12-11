@@ -3,7 +3,7 @@ import { checkEntries } from '../src/content'
 import { flattenValidationReport } from '../src/core'
 import { Database, uuidv7 } from '../src/db'
 import { createApiKey } from '../src/keys'
-import { rebuildRelations } from '../src/relations'
+import { affectedBy, rebuildRelations } from '../src/relations'
 import { db, url } from './database'
 import { setUp, types } from './fixtures'
 import { FSDriver } from 'flydrive/drivers/fs'
@@ -430,4 +430,31 @@ test('content migrations rebuild entry_relations, and migrate --check lists link
   expect((await checkEntries(db, types)).map(({ entry, messages }) => [entry.id, messages])).toEqual([
     [saved.id, { author: [gone] }],
   ])
+})
+
+test('the types an entry or a file affects: its own, then those that link to it, then those that link to them', () => {
+  const type = (name: string, fields: Array<object>) =>
+    [name, { id: `typ_${name}`, name, label: name, structure: 'collection', fields }] as const
+  const all = new Map([
+    type('authors', [{ id: 'fld_photo', type: 'media', name: 'photo', options: { maximum: 1 } }]),
+    type('posts', [
+      {
+        id: 'fld_by',
+        type: 'group',
+        name: 'by',
+        options: {
+          fields: [{ id: 'fld_a', type: 'relationship', name: 'author', options: { types: ['typ_authors'] } }],
+        },
+      },
+    ]),
+    type('home', [{ id: 'fld_featured', type: 'relationship', name: 'featured', options: { types: ['typ_posts'] } }]),
+    type('pages', [{ id: 'fld_body', type: 'lexical', name: 'body' }]),
+    type('tags', [{ id: 'fld_tag', type: 'text', name: 'name' }]),
+  ]) as Map<string, any>
+
+  expect(affectedBy(all, all.get('authors'))).toEqual(['authors', 'posts', 'pages', 'home'])
+  expect(affectedBy(all, all.get('home'))).toEqual(['home', 'pages'])
+  // Rich text can link any entry and file
+  expect(affectedBy(all, all.get('tags'))).toEqual(['tags', 'pages'])
+  expect(affectedBy(all)).toEqual(['authors', 'pages', 'posts', 'home'])
 })

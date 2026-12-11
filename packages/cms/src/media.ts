@@ -288,7 +288,7 @@ export function mediaRoutes(
   const shown = (c: Context<ApiEnv>, row: MediaRow & Named) => peopleFor(c, toAdminMedia(row, origin(c)))
 
   app.get('/v1/media', allow('media.read'), async (c) => {
-    const { data, pagination } = await listMedia(c.var.db, parseMediaQuery(c.req.query()))
+    const { data, pagination } = await listMedia(c.var.db, parseMediaQuery(c.req.query(), c.var.queries.maxPerPage))
     return c.json({ data: data.map((row) => shown(c, row)), pagination })
   })
 

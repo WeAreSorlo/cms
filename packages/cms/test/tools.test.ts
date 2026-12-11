@@ -165,8 +165,10 @@ test("list_entries lists, filters, sorts and pages a type's entries with their s
   expect(all.data.map((entry: { status: string }) => entry.status)).toEqual(['published', 'draft', 'draft'])
   expect(all.pagination).toEqual({ page: 1, perPage: 10, total: 3, lastPage: 1 })
 
-  const like = [[{ field: 'values.title', op: 'like', value: 'LAMP' }]]
+  const like = [[{ field: 'values.title', op: 'contains', value: 'LAMP', ignoreCase: true }]]
   expect(titles((await reply('list_entries', { type: 'blog', where: like })).data)).toEqual(['Desk lamp', 'Floor lamp'])
+  const not = [[{ not: [[{ field: 'values.title', op: 'starts with', value: 'Desk' }]] }]]
+  expect(titles((await reply('list_entries', { type: 'blog', where: not })).data)).toEqual(['Floor lamp', 'Chair'])
   const sorted = await reply('list_entries', { type: 'blog', order: { 'values.title': 'asc' }, page: 2, perPage: 2 })
   expect(titles(sorted.data)).toEqual(['Floor lamp'])
   expect(sorted.pagination).toEqual({ page: 2, perPage: 2, total: 3, lastPage: 2 })
@@ -189,7 +191,7 @@ test("list_entries lists, filters, sorts and pages a type's entries with their s
   expect(
     (await call('list_entries', { type: 'blog', where: [[{ field: 'values.nope', op: '=', value: 1 }]] })).error,
   ).toBe(
-    'Unknown field "values.nope". Use values.<name> for one of blog\'s fields, or one of id, slug, uri, parentId, position, createdAt, updatedAt.',
+    'Unknown field "values.nope". Use values.<name> for one of blog\'s fields, or one of id, slug, uri, parentId, position, createdAt, updatedAt, publishedAt.',
   )
   expect((await call('list_entries', { type: 'blog', fields: ['nope'] })).error).toMatch(
     /^blog has no field named nope\. Its fields are title, slug, published_at,/,

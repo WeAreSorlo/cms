@@ -434,10 +434,10 @@ test('rules test only the data of the events that trigger the automation', async
         .find((field) => field.name === 'conditions')!
         .options!.fieldChoices.map((choice: any) => choice.value.split('.')[0]),
     )
-  expect(listed(['media.created', 'media.deleted'])).toEqual(new Set(['media']))
-  expect(listed(['entry.published', 'submission.created'])).toEqual(new Set(['entry', 'form', 'submission']))
+  expect(listed(['media.created', 'media.deleted'])).toEqual(new Set(['media', 'affects']))
+  expect(listed(['entry.published', 'submission.created'])).toEqual(new Set(['entry', 'affects', 'form', 'submission']))
   // Every event's while none is ticked
-  expect(listed([])).toEqual(new Set(['entry', 'form', 'submission', 'media']))
+  expect(listed([])).toEqual(new Set(['entry', 'form', 'submission', 'media', 'affects']))
 })
 
 test('lists a path once when several types share it, with each type it belongs to', () => {
@@ -478,6 +478,22 @@ test("emails go out through the site's own send, with the submission's fields", 
     { status: 'failed', attempt: 1, error: 'Set mail in sorlo.config.ts to send email.' },
     { status: 'pending', attempt: 2 },
   ])
+})
+
+test("an entry's and a file's events carry the types they affect, which conditions can test", async () => {
+  await createAutomation({
+    triggers: ['entry.created', 'media.created'],
+    conditions: [{ rules: [{ field: 'affects', operator: 'contains', value: 'blog' }] }],
+    actions: [webhook()],
+  })
+  await admin('POST', '/types/authors/entries', { values: { name: 'Ada' } })
+  // Nothing links to docs, so its events affect docs alone
+  await admin('POST', '/types/docs/entries', { values: { title: 'Guide', slug: 'guide' } })
+  await drain()
+
+  expect(received.map(({ body }) => JSON.parse(body).data.affects)).toEqual([['authors', 'blog']])
+  // Kept as written, and worked out as automations read them
+  expect((await events()).map((event) => event.data.affects)).toEqual([undefined, undefined])
 })
 
 test('webhooks are signed the Standard Webhooks way, with their own headers', async () => {

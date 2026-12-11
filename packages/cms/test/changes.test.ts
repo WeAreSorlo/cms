@@ -853,7 +853,7 @@ test('a list sends the entries "these" means, as the line above the box says, ea
   expect(onArchive).toContain("1 of the entries they ticked isn't in the archive now, so it's left out.")
 
   // With nothing ticked, the entries the search finds, in the list's order, and never the search itself
-  const where = [[{ field: 'values.title', op: 'like', value: 'Zebra' }]]
+  const where = [[{ field: 'values.title', op: 'contains', value: 'Zebra' }]]
   const order = { 'values.title': 'asc' }
   const listed = await listOf(where, order)
   expect(listed.data.map((entry: { id: string }) => entry.id)).toEqual([zoo, crossing])
@@ -886,7 +886,7 @@ test('a list sends the entries "these" means, as the line above the box says, ea
     values: { title: `Crowd ${index}`, slug: `crowd-${index}` },
   }))
   await db.insertInto('entries').values(crowd).execute()
-  const crowded = [[{ field: 'values.title', op: 'like', value: 'Crowd' }]]
+  const crowded = [[{ field: 'values.title', op: 'contains', value: 'Crowd' }]]
   const narrow = view({ where: crowded, total: (await listOf(crowded, {})).pagination.total, filtered: true })
   expect(narrow.label).toBe('Blog posts: 101 matching your filter, too many to send, so narrow it to 100 or fewer')
   const crowdedText = await sent(narrow.page)

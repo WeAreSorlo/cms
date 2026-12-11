@@ -1,7 +1,19 @@
 import { Database, isUuid } from './db'
+import { holdsOne, isLink } from './fields'
 import type { ContentType } from './types'
+import type { FieldSchema } from '@sorlo/forms'
 import { HTTPException } from 'hono/http-exception'
-import { ComparisonOperator, ExpressionBuilder, Kysely, SelectQueryBuilder, Selectable, SqlBool, sql } from 'kysely'
+import {
+  ComparisonOperator,
+  Expression,
+  ExpressionBuilder,
+  Kysely,
+  RawBuilder,
+  SelectQueryBuilder,
+  Selectable,
+  SqlBool,
+  sql,
+} from 'kysely'
 
 // Filtering and sorting entries, media and submissions, with legacy's query model. Fields are read with Postgres's jsonb operators,
 // so another database needs its own version of this module.
@@ -105,24 +117,45 @@ export type AdminEntry = ReturnType<typeof toAdminEntry>
 
 type Kind = 'uuid' | 'text' | 'integer' | 'timestamp'
 
-// What filters and sorts can name: properties, with their columns and the values they hold, and for entries, the
-// type's top-level fields
-interface Subject {
-  properties: Record<string, [column: string, kind: Kind]>
-  type?: ContentType
+// What filters and sorts through links need: every type, to know what a relationship links to, how many links one
+// path can go through, delivery.maxDepth, and the most entries a page can hold, delivery.maxPerPage
+export interface Queries {
+  types: Map<string, ContentType>
+  maxDepth: number
+  maxPerPage: number
 }
 
-const entrySubject = (type: ContentType): Subject => ({
-  type,
-  properties: {
-    id: ['id', 'uuid'],
-    slug: ['slug', 'text'],
-    uri: ['uri', 'text'],
-    parentId: ['parent_id', 'uuid'],
-    position: ['position', 'integer'],
-    createdAt: ['created_at', 'timestamp'],
-    updatedAt: ['updated_at', 'timestamp'],
-  },
+// What filters and sorts can name: properties, with their columns and the values they hold, and for entries, the
+// fields of their types, which a relationship that takes several types makes more than one. Inside a link's subquery
+// every column is named with its prefix, such as l1_values, so the names of the rows outside it stay in reach.
+interface Subject {
+  properties: Record<string, [column: string, kind: Kind]>
+  types?: Array<ContentType>
+  // Entries': whether the read reads drafts, whose links reach drafts too, and how links reach what they link to
+  draft?: boolean
+  queries?: Queries
+  prefix?: string
+  depth?: number
+  // The path to the link, such as values.author., which messages name fields with
+  via?: string
+}
+
+const entryProperties: Subject['properties'] = {
+  id: ['id', 'uuid'],
+  slug: ['slug', 'text'],
+  uri: ['uri', 'text'],
+  parentId: ['parent_id', 'uuid'],
+  position: ['position', 'integer'],
+  createdAt: ['created_at', 'timestamp'],
+  updatedAt: ['updated_at', 'timestamp'],
+  publishedAt: ['published_at', 'timestamp'],
+}
+
+const entrySubject = (type: ContentType, queries?: Queries, draft = false): Subject => ({
+  types: [type],
+  properties: entryProperties,
+  queries,
+  draft,
 })
 
 const mediaSubject: Subject = {
@@ -154,45 +187,132 @@ const runSubject: Subject = {
   },
 }
 
+// Those that match text: anywhere in it, or at its start or end
+const textOperators = ['contains', 'not contains', 'starts with', 'ends with']
+
+// Those that compare text, which ignoreCase makes ignore case. Every comparison is case-sensitive without it.
+const caseOperators = ['=', '!=', 'in', 'not in', ...textOperators]
+
 export const operators = [
-  ...['=', '!=', '>', '>=', '<', '<=', 'like', 'not like'],
-  ...['in', 'not in', 'between', 'not between', 'exists', 'not exists'],
+  ...['=', '!=', '>', '>=', '<', '<=', ...textOperators],
+  ...['in', 'not in', 'between', 'not between', 'exists', 'not exists', 'includes', 'not includes'],
 ]
 
 interface Condition {
   field: string
   op: string
   value?: any
+  ignoreCase?: boolean
 }
 
+// A condition, or the conditions an entry must not match
+type Clause = Condition | { not: Where }
+
+// Groups joined by OR, each a list of conditions that must all match
+type Where = Array<Array<Clause>>
+
 export interface Query {
-  // Groups joined by OR, each a list of conditions that must all match
-  where: Array<Array<Condition>>
+  where: Where
   order: Record<string, 'asc' | 'desc'>
   page: number
   perPage: number
+  subject: Subject
 }
+
+// How deep not can nest, which keeps the checks' recursion and Postgres's expression depth in bounds
+const maxNot = 5
 
 const badRequest = (message: string) => new HTTPException(400, { message })
 
-// Field names cross a trust boundary, so each must be a property or one of the type's top-level fields
-// shortcut: no paths into groups, e.g. values.address.town, add them when a site needs them
-function target({ properties, type }: Subject, field: unknown) {
+// What a filter or sort names: a property's column, a field's value inside its groups, or something a relationship or
+// media field links to, which rest names as a query of what it links to would
+type Target =
+  | { column: string; kind: Kind }
+  | { path: Array<string>; schema: FieldSchema }
+  | { path: Array<string>; schema: FieldSchema; linked: Subject; rest: string }
+
+// Repeaters, flexible blocks and tables hold lists of items, which paths don't reach into
+// shortcut: no paths into items, add them, matching when any item does, as list links do, when a site needs them
+const holdsItems = new Set(['repeater', 'flexible', 'matrix'])
+
+// A field as the request names it, with the path to the link it's reached through
+const named = ({ via = '' }: Subject, field: unknown) => `${via}${field}`
+
+// What a relationship or media field at a path links to, as a subject of its own one link further along
+function linkedSubject(subject: Subject, schema: FieldSchema, path: string, field: string): Subject {
+  const depth = (subject.depth ?? 0) + 1
+  const { queries } = subject
+  if (!queries || depth > queries.maxDepth) {
+    throw badRequest(`${named(subject, field)} goes through more than ${queries?.maxDepth ?? 0} links.`)
+  }
+  const link = { prefix: `l${depth}_`, depth, via: `${named(subject, path)}.` }
+  if (schema.type === 'media') return { ...mediaSubject, ...link }
+  const ids: Array<string> = schema.options?.types ?? []
+  const types = [...queries.types.values()].filter((type) => !ids.length || ids.includes(type.id))
+  return { properties: entryProperties, types, queries, draft: subject.draft, ...link }
+}
+
+// A field's value inside its groups, or what it links to, by the names after values., or undefined when the fields
+// have none of the first name
+function walk(
+  subject: Subject,
+  fields: Array<FieldSchema>,
+  names: Array<string>,
+  path: Array<string>,
+  field: string,
+): Target | undefined {
+  const [name, ...rest] = names
+  const schema = fields.find((item) => item.name === name)
+  if (!schema) return undefined
+  const at = [...path, name]
+  if (!rest.length) return { path: at, schema }
+  const here = `values.${at.join('.')}`
+  const unknown = `Unknown field ${JSON.stringify(named(subject, field))}. ${named(subject, here)}`
+  if (schema.type === 'group') {
+    const found = walk(subject, schema.options?.fields ?? [], rest, at, field)
+    if (found) return found
+    const names = (schema.options?.fields ?? []).map((item: FieldSchema) => item.name).join(', ')
+    throw badRequest(`${unknown} holds ${names}.`)
+  }
+  if (isLink(schema)) {
+    return { path: at, schema, linked: linkedSubject(subject, schema, here, field), rest: rest.join('.') }
+  }
+  if (holdsItems.has(schema.type)) {
+    throw badRequest(`${named(subject, here)} holds a list of items, which filters and sorts can't reach into.`)
+  }
+  throw badRequest(`${unknown} has no fields inside it.`)
+}
+
+// Field names cross a trust boundary, so each must be a property, or a field of the subject's types, inside groups
+// or through links. Of several types, the first with the field decides what's inside it.
+function target(subject: Subject, field: unknown): Target {
+  const { properties, types, prefix = '' } = subject
   if (typeof field === 'string' && Object.hasOwn(properties, field)) {
     const [column, kind] = properties[field]
-    return { column, kind }
+    return { column: prefix + column, kind }
   }
 
-  const name = typeof field === 'string' && field.startsWith('values.') ? field.slice('values.'.length) : undefined
-  if (name && type?.fields.some((schema) => schema.name === name)) return { name }
+  const names = typeof field === 'string' && field.startsWith('values.') ? field.slice('values.'.length) : undefined
+  for (const type of (names && types) || []) {
+    const found = walk(subject, type.fields, names!.split('.'), [], field as string)
+    if (found) return found
+  }
 
-  const names = Object.keys(properties).join(', ')
+  const listed = Object.keys(properties).join(', ')
+  const unknown = `Unknown field ${JSON.stringify(named(subject, field))}.`
+  const of = types?.map((type) => `${type.name}'s`).join(' or ')
   throw badRequest(
-    type
-      ? `Unknown field ${JSON.stringify(field)}. Use values.<name> for one of ${type.name}'s fields, or one of ${names}.`
-      : `Unknown field ${JSON.stringify(field)}. Use one of ${names}.`,
+    types
+      ? `${unknown} Use ${subject.via ?? ''}values.<name> for one of ${of} fields, or one of ${listed}.`
+      : `${unknown} Use one of ${listed}.`,
   )
 }
+
+// Whether a field holds a list of values, such as IDs or choices, which includes looks in
+const holdsList = (schema: FieldSchema) =>
+  isLink(schema)
+    ? !holdsOne(schema)
+    : schema.type === 'checkbox' || (schema.type === 'select' && !!schema.options?.multiple)
 
 // Whether a value suits a property, or any JSON value for a field
 function suits(kind: Kind | undefined, value: unknown) {
@@ -203,29 +323,71 @@ function suits(kind: Kind | undefined, value: unknown) {
   return value !== undefined
 }
 
-function checkCondition(subject: Subject, condition: any) {
-  const { field, op, value } = condition ?? {}
-  const { kind } = target(subject, field)
+const isNot = (clause: any): clause is { not: Where } =>
+  typeof clause === 'object' && clause !== null && !Array.isArray(clause) && Object.hasOwn(clause, 'not')
+
+function checkCondition(subject: Subject, condition: any, nesting: number, example: string) {
+  if (isNot(condition)) {
+    if (nesting >= maxNot) throw badRequest(`not nests ${maxNot} deep at most.`)
+    return checkWhere(subject, condition.not, nesting + 1, example)
+  }
+
+  const { op, value, ignoreCase } = condition ?? {}
+  const found = target(subject, condition?.field)
+  const field = named(subject, condition?.field)
   if (!operators.includes(op))
     throw badRequest(`Unknown operator ${JSON.stringify(op)}. Use one of ${operators.join(', ')}.`)
+  if ('linked' in found) return checkCondition(found.linked, { ...condition, field: found.rest }, nesting, example)
+
+  const kind = 'kind' in found ? found.kind : undefined
+  if (ignoreCase !== undefined && typeof ignoreCase !== 'boolean') {
+    throw badRequest(`${field} ${op} needs ignoreCase true or false.`)
+  }
+  if (ignoreCase && (!caseOperators.includes(op) || (kind ?? 'text') !== 'text')) {
+    throw badRequest(`${field} ${op} can't ignore case.`)
+  }
   if (op.endsWith('exists')) return
 
   const list = op === 'in' || op === 'not in'
   const range = op === 'between' || op === 'not between'
-  const like = op === 'like' || op === 'not like'
+  const text = textOperators.includes(op)
+  if (op.endsWith('includes') && !('schema' in found && holdsList(found.schema))) {
+    throw badRequest(`${field} isn't a list, so it can't use ${op}.`)
+  }
   if (list && !(Array.isArray(value) && value.length > 0)) throw badRequest(`${field} ${op} needs a list of values.`)
+  if (ignoreCase && !(list ? value : [value]).every((item: unknown) => typeof item === 'string')) {
+    throw badRequest(`${field} ${op} needs text to ignore case.`)
+  }
   if (range && !(Array.isArray(value) && value.length === 2))
     throw badRequest(`${field} ${op} needs a list of two values.`)
-  if (like && (kind ?? 'text') !== 'text') throw badRequest(`${field} can't use ${op}.`)
-  if (like && typeof value !== 'string') throw badRequest(`${field} ${op} needs text.`)
+  if (text && (kind ?? 'text') !== 'text') throw badRequest(`${field} can't use ${op}.`)
+  if (text && typeof value !== 'string') throw badRequest(`${field} ${op} needs text.`)
   if (!(list || range ? value : [value]).every((item: unknown) => suits(kind, item))) {
     throw badRequest(`${field} ${op} needs ${kind ? `a ${kind}` : 'a JSON value'}.`)
   }
 }
 
+function checkWhere(subject: Subject, where: unknown, nesting: number, example: string) {
+  if (!Array.isArray(where) || !where.every((group) => Array.isArray(group) && group.length > 0)) {
+    throw badRequest(`where must be a list of condition groups, such as ${example}.`)
+  }
+  for (const condition of where.flat()) checkCondition(subject, condition, nesting, example)
+}
+
+// A sort's field, which can go through a link only where the field holds one
+function checkSort(subject: Subject, field: string) {
+  const found = target(subject, field)
+  if (!('linked' in found)) return
+  if (!holdsOne(found.schema)) {
+    const list = named(subject, `values.${found.path.join('.')}`)
+    throw badRequest(`Sort by ${named(subject, field)} can't, since ${list} holds a list.`)
+  }
+  checkSort(found.linked, found.rest)
+}
+
 // Read where, order, page and perPage from a query string, checking every field. How many conditions and sort fields
 // there are, and how long a like is, are the site's call: the README says what many cost.
-function parse(subject: Subject, params: Record<string, string>): Query {
+function parse(subject: Subject, params: Record<string, string>, maxPerPage: number): Query {
   const json = (name: string, example: string) => {
     const invalid = badRequest(`${name} must be JSON, such as ${example}.`)
     if (params[name] === undefined) return undefined
@@ -236,69 +398,132 @@ function parse(subject: Subject, params: Record<string, string>): Query {
     }
   }
 
-  const whereExample = subject.type
+  const whereExample = subject.types
     ? '[[{"field":"values.title","op":"=","value":"Hello"}]]'
-    : '[[{"field":"name","op":"like","value":"logo"}]]'
+    : '[[{"field":"name","op":"contains","value":"logo"}]]'
   const where = json('where', whereExample) ?? []
-  if (!Array.isArray(where) || !where.every((group) => Array.isArray(group) && group.length > 0)) {
-    throw badRequest(`where must be a list of condition groups, such as ${whereExample}.`)
-  }
-  for (const condition of where.flat()) checkCondition(subject, condition)
+  checkWhere(subject, where, 0, whereExample)
 
   const order = json('order', '{"createdAt":"desc"}') ?? {}
   if (typeof order !== 'object' || order === null || Array.isArray(order)) {
     throw badRequest('order must map fields to directions, such as {"createdAt":"desc"}.')
   }
   for (const [field, direction] of Object.entries(order)) {
-    target(subject, field)
+    checkSort(subject, field)
     if (direction !== 'asc' && direction !== 'desc') throw badRequest(`Sort ${field} asc or desc.`)
   }
 
-  return { where, order, ...pageOf(params) }
+  return { where, order, ...pageOf(params, maxPerPage), subject }
 }
 
-// Which page a query string asks for, and how many a page
-export function pageOf(params: Record<string, string | undefined>) {
+// Which page a query string asks for, and how many a page, up to delivery.maxPerPage
+export function pageOf(params: Record<string, string | undefined>, maxPerPage = 100) {
   const page = Number(params.page ?? 1)
   if (!Number.isInteger(page) || page < 1) throw badRequest('page must be a whole number from 1.')
   const perPage = Number(params.perPage ?? 15)
-  if (!Number.isInteger(perPage) || perPage < 1 || perPage > 100) {
-    throw badRequest('perPage must be a whole number from 1 to 100.')
+  if (!Number.isInteger(perPage) || perPage < 1 || perPage > maxPerPage) {
+    throw badRequest(`perPage must be a whole number from 1 to ${maxPerPage}.`)
   }
   return { page, perPage }
 }
 
-// A query for a type's entries, checking every field against the type
-export const parseQuery = (type: ContentType, params: Record<string, string>) => parse(entrySubject(type), params)
+// A query for a type's entries, checking every field against the type, and through links, against what they link
+// to: drafts when the read reads drafts, else live copies
+export const parseQuery = (type: ContentType, params: Record<string, string>, queries: Queries, draft: boolean) =>
+  parse(entrySubject(type, queries, draft), params, queries.maxPerPage)
 
-export const parseMediaQuery = (params: Record<string, string>) => parse(mediaSubject, params)
+export const parseMediaQuery = (params: Record<string, string>, maxPerPage: number) =>
+  parse(mediaSubject, params, maxPerPage)
 
-export const parseSubmissionQuery = (params: Record<string, string>) => parse(submissionSubject, params)
+export const parseSubmissionQuery = (params: Record<string, string>, maxPerPage: number) =>
+  parse(submissionSubject, params, maxPerPage)
 
-export const parseRunQuery = (params: Record<string, string>) => parse(runSubject, params)
+export const parseRunQuery = (params: Record<string, string>, maxPerPage: number) =>
+  parse(runSubject, params, maxPerPage)
 
-// What a filter or sort reads: a column, or a field's jsonb value
-function read(subject: Subject, field: string) {
-  const found = target(subject, field)
-  return 'name' in found ? sql`${sql.ref('values')} -> ${found.name}` : sql.ref(found.column)
+// A field's value inside its groups, as jsonb, or as text with text
+const valueAt = ({ prefix = '' }: Subject, path: Array<string>, text = false) =>
+  sql`${sql.ref(`${prefix}values`)} ${sql.raw(text ? '#>>' : '#>')} ${path}::text[]`
+
+// The rows a link can reach, as the read sees them, with every column named with the subject's prefix: media, live
+// copies, or drafts that aren't archived, with when their live copies were published
+function linkedRows({ prefix = '', types, draft }: Subject) {
+  const columns = (table: string, names: Array<string>) =>
+    sql.join(names.map((name) => sql`${sql.ref(`${table}.${name}`)} as ${sql.ref(prefix + name)}`))
+  if (!types) {
+    const names = ['id', 'name', 'mime', 'size', 'width', 'height', 'alt', 'caption', 'created_at', 'updated_at']
+    return sql`(select ${columns('media', names)} from media) as ${sql.ref(prefix.slice(0, -1))}`
+  }
+  const names = ['id', 'slug', 'uri', 'parent_id', 'position', 'values', 'created_at', 'updated_at']
+  return draft
+    ? sql`(select ${columns('entries', names)}, ${columns('live', ['published_at'])} from entries
+        left join published_entries as live on live.id = entries.id
+        where entries.archived_at is null) as ${sql.ref(prefix.slice(0, -1))}`
+    : sql`(select ${columns('published_entries', [...names, 'published_at'])} from published_entries)
+        as ${sql.ref(prefix.slice(0, -1))}`
 }
 
-// An ilike pattern for some text anywhere, case-insensitive, as legacy's MySQL matched like
-const anywhere = (text: string) => `%${text.replace(/[\\%_]/g, '\\$&')}%`
-
-function conditionSql(eb: ExpressionBuilder<any, any>, subject: Subject, { field, op, value }: Condition) {
+// What a sort or a condition reads: a column, a field's jsonb value, or through a link that holds one, what the linked
+// record holds
+function read(subject: Subject, field: string): RawBuilder<unknown> {
   const found = target(subject, field)
-  const lhs = read(subject, field)
+  if ('linked' in found) {
+    const id = sql.ref(`${found.linked.prefix}id`)
+    return sql`(select ${read(found.linked, found.rest)} from ${linkedRows(found.linked)}
+      where ${id}::text = ${valueAt(subject, found.path, true)})`
+  }
+  return 'path' in found ? valueAt(subject, found.path) : sql.ref(found.column)
+}
 
+// A like pattern for some text, with % and _ matching themselves: anywhere in the text, or at its start or end
+const pattern = (text: string, op: string) => {
+  const escaped = text.replace(/[\\%_]/g, '\\$&')
+  if (op === 'starts with') return `${escaped}%`
+  if (op === 'ends with') return `%${escaped}`
+  return `%${escaped}%`
+}
+const anywhere = (text: string) => pattern(text, 'contains')
+
+// Whether rows match a where: any of its groups, each of whose conditions all match
+const whereSql = (eb: ExpressionBuilder<any, any>, subject: Subject, where: Where): Expression<SqlBool> =>
+  eb.or(where.map((group) => eb.and(group.map((clause) => clauseSql(eb, subject, clause)))))
+
+function clauseSql(eb: ExpressionBuilder<any, any>, subject: Subject, clause: Clause): Expression<SqlBool> {
+  // A row the conditions can't tell about, such as one missing a field, doesn't match them, so it matches their not
+  if (isNot(clause)) return eb.not(sql<SqlBool>`coalesce(${whereSql(eb, subject, clause.not)}, false)`)
+
+  const { field, op, value, ignoreCase } = clause
+  const found = target(subject, field)
+
+  // Through a link: whether the ID it holds, or any in its list, is one of a record that matches
+  if ('linked' in found) {
+    const { linked } = found
+    const matching = sql`select ${sql.ref(`${linked.prefix}id`)}::text from ${linkedRows(linked)}
+      where ${clauseSql(eb, linked, { ...clause, field: found.rest })}`
+    return sql<SqlBool>`coalesce(${valueAt(subject, found.path)} ?| array(${matching}), false)`
+  }
+
+  const lhs = read(subject, field)
   // Fields compare as jsonb, so numbers, text and booleans each compare as themselves
   const operand = (item: any) =>
-    'name' in found ? sql`${JSON.stringify(item)}::jsonb` : found.kind === 'timestamp' ? new Date(item) : item
+    'path' in found ? sql`${JSON.stringify(item)}::jsonb` : found.kind === 'timestamp' ? new Date(item) : item
 
+  const text = 'path' in found ? valueAt(subject, found.path, true) : lhs
+  if (textOperators.includes(op)) {
+    const like = ignoreCase ? 'ilike' : 'like'
+    return eb(text, (op === 'not contains' ? `not ${like}` : like) as ComparisonOperator, pattern(String(value), op))
+  }
+  // Text ignoring case compares as text, each side lowercased
+  if (ignoreCase) {
+    const lower = (item: unknown) => sql`lower((${item})::text)`
+    return eb(lower(text), op as ComparisonOperator, op === 'in' || op === 'not in' ? value.map(lower) : lower(value))
+  }
   switch (op) {
-    case 'like':
-    case 'not like': {
-      const text = 'name' in found ? sql`${sql.ref('values')} ->> ${found.name}` : lhs
-      return eb(text, op === 'like' ? 'ilike' : 'not ilike', anywhere(String(value)))
+    case 'includes':
+    case 'not includes': {
+      // A missing list includes nothing
+      const includes = sql<SqlBool>`coalesce(${lhs} @> ${JSON.stringify([value])}::jsonb, false)`
+      return op === 'includes' ? includes : eb.not(includes)
     }
     case 'in':
     case 'not in':
@@ -311,7 +536,7 @@ function conditionSql(eb: ExpressionBuilder<any, any>, subject: Subject, { field
     case 'not exists': {
       // Empty as core's isEmptyValue sees it: missing, null, empty text or an empty list
       const empty =
-        'name' in found ? sql<SqlBool>`coalesce(${lhs}, 'null') in ('null', '""', '[]')` : sql<SqlBool>`${lhs} is null`
+        'path' in found ? sql<SqlBool>`coalesce(${lhs}, 'null') in ('null', '""', '[]')` : sql<SqlBool>`${lhs} is null`
       return op === 'exists' ? eb.not(empty) : empty
     }
     default:
@@ -334,24 +559,22 @@ export const usedBy = (db: Kysely<Database>, id: string) =>
     .execute()
 
 // The rows a select finds that match the query's where
-const filter = (from: SelectQueryBuilder<any, any, {}>, subject: Subject, query: Query) =>
-  from.$if(query.where.length > 0, (qb) =>
-    qb.where((eb) => eb.or(query.where.map((group) => eb.and(group.map((item) => conditionSql(eb, subject, item)))))),
-  )
+const filter = (from: SelectQueryBuilder<any, any, {}>, { where, subject }: Query) =>
+  from.$if(where.length > 0, (qb) => qb.where((eb) => whereSql(eb, subject, where)))
 
 // Rows in the query's order, then by id, so rows that tie keep their places from page to page
-function sort<Row>(rows: SelectQueryBuilder<any, any, Row>, subject: Subject, query: Query) {
-  for (const [field, direction] of Object.entries(query.order)) rows = rows.orderBy(read(subject, field), direction)
+function sort<Row>(rows: SelectQueryBuilder<any, any, Row>, { order, subject }: Query) {
+  for (const [field, direction] of Object.entries(order)) rows = rows.orderBy(read(subject, field), direction)
   return rows.orderBy('id')
 }
 
 // One page of the rows a select finds, filtered and sorted by the query
-async function paginate<Row>(from: SelectQueryBuilder<any, any, {}>, subject: Subject, query: Query) {
-  const filtered = filter(from, subject, query)
+async function paginate<Row>(from: SelectQueryBuilder<any, any, {}>, query: Query) {
+  const filtered = filter(from, query)
   const { total } = await filtered.select((eb) => eb.fn.countAll<string>().as('total')).executeTakeFirstOrThrow()
 
   const { page, perPage } = query
-  const data = await sort(filtered.selectAll(), subject, query)
+  const data = await sort(filtered.selectAll(), query)
     .limit(perPage)
     .offset((page - 1) * perPage)
     .execute()
@@ -364,13 +587,12 @@ async function paginate<Row>(from: SelectQueryBuilder<any, any, {}>, subject: Su
 
 // One page of a type's entries, from where they're read, such as their live copies
 export const listEntries = <Row>(from: SelectQueryBuilder<any, any, {}>, type: ContentType, query: Query) =>
-  paginate<Row>(from.where('type', '=', type.name), entrySubject(type), query)
+  paginate<Row>(from.where('type', '=', type.name), query)
 
 // The ids of every one of a type's entries that the query finds, in its order as the list pages them, or null when
 // more than max do. Its page and perPage don't count.
 export async function entryIds(from: SelectQueryBuilder<any, any, {}>, type: ContentType, query: Query, max: number) {
-  const subject = entrySubject(type)
-  const rows = await sort(filter(from.where('type', '=', type.name), subject, query).select('id'), subject, query)
+  const rows = await sort(filter(from.where('type', '=', type.name), query).select('id'), query)
     .limit(max + 1)
     .execute()
   return rows.length > max ? null : rows.map((row: { id: string }) => row.id)
@@ -392,18 +614,19 @@ export const searchEntries = <Row>(
   page: number,
   perPage: number,
 ) =>
-  paginate<Row>(
-    from.where(mentions(text)),
-    { properties: { updatedAt: ['updated_at', 'timestamp'] } },
-    { where: [], order: { updatedAt: 'desc' }, page, perPage },
-  )
+  paginate<Row>(from.where(mentions(text)), {
+    where: [],
+    order: { updatedAt: 'desc' },
+    page,
+    perPage,
+    subject: { properties: { updatedAt: ['updated_at', 'timestamp'] } },
+  })
 
 // Every file with the name of who uploaded it, as a table of its own named media
 export const mediaFiles = (db: Kysely<Database>) =>
   db.selectFrom((eb) => eb.selectFrom('media').selectAll('media').select(nameOf('created_by', 'media')).as('media'))
 
-export const listMedia = (db: Kysely<Database>, query: Query) =>
-  paginate<MediaRow & Named>(mediaFiles(db), mediaSubject, query)
+export const listMedia = (db: Kysely<Database>, query: Query) => paginate<MediaRow & Named>(mediaFiles(db), query)
 
 // One page of a form's submissions: those in its inbox, its archive, or its spam, archived or not
 export const listSubmissions = (
@@ -418,10 +641,9 @@ export const listSubmissions = (
       .where('form_id', '=', formId)
       .where('spam', '=', spam)
       .$if(!spam, (qb) => qb.where('archived_at', archived ? 'is not' : 'is', null)),
-    submissionSubject,
     query,
   )
 
 // One page of an automation's runs, each a try of one of its actions
 export const listRuns = (db: Kysely<Database>, automationId: string, query: Query) =>
-  paginate<RunRow>(db.selectFrom('automation_runs').where('automation_id', '=', automationId), runSubject, query)
+  paginate<RunRow>(db.selectFrom('automation_runs').where('automation_id', '=', automationId), query)

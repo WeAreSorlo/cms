@@ -306,7 +306,7 @@ export function formRoutes(hooks?: SiteHooks) {
   app.get('/forms/:id/submissions', async (c) => {
     can(c, 'submissions')
     const form = await find(c, c.req.param('id'))
-    const query = parseSubmissionQuery(c.req.query())
+    const query = parseSubmissionQuery(c.req.query(), c.var.queries.maxPerPage)
     const views = { archived: c.req.query('archived') === 'true', spam: c.req.query('spam') === 'true' }
     const { data, pagination } = await listSubmissions(c.var.db, form.id, query, views)
     return c.json({ data: data.map(toAdminSubmission), pagination })

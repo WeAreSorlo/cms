@@ -52,7 +52,7 @@ test('results take their types from the generated file', () => {
     .entries('blog')
     .where('values.views', 'between', [5, 10])
     .where('createdAt', '>', new Date())
-    .orWhere('slug', 'like', 'release')
+    .orWhere('slug', 'contains', 'release', { ignoreCase: true })
     .orderBy('values.published_at', 'desc')
 })
 
@@ -171,10 +171,57 @@ test('wrong values fail to typecheck', () => {
   cms.entries('blog').where('values.views', 'between', [5])
   // @ts-expect-error exists takes no value
   cms.entries('blog').where('values.featured', 'exists', true)
-  // @ts-expect-error like matches text, which position isn't
-  cms.entries('docs').where('position', 'like', '1')
+  // @ts-expect-error contains matches text, which position isn't
+  cms.entries('docs').where('position', 'contains', '1')
+  // @ts-expect-error only text can ignore case
+  cms.entries('blog').where('values.views', '=', 5, { ignoreCase: true })
+  // @ts-expect-error
+  cms.entries('blog').where('values.views', 'in', [5], { ignoreCase: true })
+  // @ts-expect-error
+  cms.entries('blog').where('values.views', '>', 5, { ignoreCase: true })
   // @ts-expect-error
   cms.entries('blog').orderBy('createdAt', 'newest')
+})
+
+test('queries reach inside groups and through one link, typed by what they reach', () => {
+  cms.entries('pages').where('values.seo.title', 'starts with', 'How').orderBy('values.seo.share.alt')
+  cms.entries('pages').where('values.seo.share.image.mime', '=', 'image/png')
+  cms
+    .entries('blog')
+    .where('values.author.values.name', '=', 'ada', { ignoreCase: true })
+    .where('values.title', 'in', ['A', 'B'], { ignoreCase: true })
+    .where('values.author.slug', 'ends with', 'ada')
+    .where('values.cover.width', '>', 1000)
+    .where('values.related.values.views', '>=', 10)
+    .where('values.related', 'includes', '0192f0c4-0000-7000-8000-000000000000')
+    .where('publishedAt', '<', new Date())
+    .orderBy('values.author.values.name')
+  cms.entries('blog').where('values.related.values.author', '=', '0192f0c4-0000-7000-8000-000000000000')
+
+  // @ts-expect-error seo holds no description
+  cms.entries('pages').where('values.seo.description', '=', 'x')
+  // @ts-expect-error authors have no title
+  cms.entries('blog').where('values.author.values.title', '=', 'x')
+  // @ts-expect-error a file's width is a number
+  cms.entries('blog').where('values.cover.width', '>', '1000')
+  // @ts-expect-error past one link, paths go through query()
+  cms.entries('blog').where('values.related.values.author.values.name', '=', 'Ada')
+  // @ts-expect-error includes takes one of a list's values
+  cms.entries('blog').where('values.related', 'includes', ['0192f0c4-0000-7000-8000-000000000000'])
+  // @ts-expect-error a repeater's items have no paths
+  cms.entries('blog').where('values.credits.role', '=', 'x')
+})
+
+test('whereNot() and orWhereNot() take conditions of their own, typed as where() is', () => {
+  cms
+    .entries('blog')
+    .where('values.featured', '=', true)
+    .whereNot((q) => q.where('values.views', '<', 5).orWhere('values.author.values.name', '=', 'Ada'))
+    .orWhereNot((q) => q.whereNot((inner) => inner.where('slug', 'contains', 'draft')))
+    .all(500)
+
+  // @ts-expect-error views holds a number
+  cms.entries('blog').whereNot((q) => q.where('values.views', '<', 'five'))
 })
 
 test('submit() takes the values a form takes, and resolves what was stored', () => {

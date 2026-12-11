@@ -39,6 +39,13 @@ const fields: Array<FieldSchema> = [
     },
   },
   { id: 'fld_credits', type: 'repeater', name: 'credits', label: 'Credits', options: { fields: [] } },
+  {
+    id: 'fld_seo',
+    type: 'group',
+    name: 'seo',
+    label: 'SEO',
+    options: { fields: [{ id: 'fld_seo_title', type: 'text', name: 'title', label: 'Title' }] },
+  },
   { id: 'fld_author', type: 'relationship', name: 'author', label: 'Author' },
 ]
 
@@ -52,7 +59,7 @@ const where = (...groups: Array<Array<object>>) =>
 
 afterAll(() => db.destroy())
 
-test('lists the top-level fields rules can compare, by the names the list API gives them', () => {
+test('lists the fields rules can compare, those in groups too, by the names the list API gives them', () => {
   expect(fieldChoicesOf(lists)).toEqual([
     { value: 'values.title', label: 'Title', type: 'text' },
     { value: 'values.views', label: 'Views', type: 'number' },
@@ -60,12 +67,15 @@ test('lists the top-level fields rules can compare, by the names the list API gi
     { value: 'values.published', label: 'Published', type: 'date' },
     { value: 'values.rating', label: 'Rating', choices: fields[4].options!.choices },
     { value: 'values.tags', label: 'Tags', choices: fields[5].options!.choices },
+    { value: 'values.seo.title', label: 'SEO › Title', type: 'text' },
   ])
 })
 
 test('maps each operator the list API can express, with values as their fields store them', () => {
   expect(where([rule('title', 'equals', 'Hello')])).toEqual([[{ field: 'values.title', op: '=', value: 'Hello' }]])
-  expect(where([rule('title', 'contains', 'ell')])).toEqual([[{ field: 'values.title', op: 'like', value: 'ell' }]])
+  expect(where([rule('title', 'contains', 'ell')])).toEqual([
+    [{ field: 'values.title', op: 'contains', value: 'ell', ignoreCase: true }],
+  ])
   expect(where([rule('views', 'greaterThan', '5')])).toEqual([[{ field: 'values.views', op: '>', value: 5 }]])
   expect(where([rule('published', 'lessThan', '2026-10-01')])).toEqual([
     [{ field: 'values.published', op: '<', value: '2026-10-01' }],
@@ -73,34 +83,41 @@ test('maps each operator the list API can express, with values as their fields s
   expect(where([rule('featured', 'equals', 'false')])).toEqual([[{ field: 'values.featured', op: '=', value: false }]])
   // Core's controls give text, so a choice's value comes back as the choice has it
   expect(where([rule('rating', 'equals', '2')])).toEqual([[{ field: 'values.rating', op: '=', value: 2 }]])
-  // A checkbox's list holds each choice quoted
-  expect(where([rule('tags', 'contains', 'news')])).toEqual([[{ field: 'values.tags', op: 'like', value: '"news"' }]])
+  expect(where([rule('title', 'startsWith', 'He')])).toEqual([
+    [{ field: 'values.title', op: 'starts with', value: 'He', ignoreCase: true }],
+  ])
+  expect(where([rule('seo.title', 'equals', 'Hi')])).toEqual([[{ field: 'values.seo.title', op: '=', value: 'Hi' }]])
+  // A checkbox holds a list of its choices
+  expect(where([rule('tags', 'contains', 'news')])).toEqual([[{ field: 'values.tags', op: 'includes', value: 'news' }]])
+  expect(where([rule('tags', 'notContains', 'news')])).toEqual([
+    [{ field: 'values.tags', op: 'not includes', value: 'news' }],
+  ])
   expect(where([rule('tags', 'empty')])).toEqual([[{ field: 'values.tags', op: 'not exists' }]])
   expect(where([rule('tags', 'notEmpty')])).toEqual([[{ field: 'values.tags', op: 'exists' }]])
 })
 
 test('a rule that missing values pass makes a group for them too, as core matches them', () => {
-  const title = { field: 'values.title', op: 'like', value: 'a' }
+  const title = { field: 'values.title', op: 'contains', value: 'a', ignoreCase: true }
   const notTwo = { field: 'values.rating', op: '!=', value: 2 }
   const noRating = { field: 'values.rating', op: 'not exists' }
-  const noNews = { field: 'values.tags', op: 'not like', value: '"news"' }
-  const noTags = { field: 'values.tags', op: 'not exists' }
+  const noTitle = { field: 'values.title', op: 'not contains', value: 'b', ignoreCase: true }
+  const untitled = { field: 'values.title', op: 'not exists' }
 
   expect(where([rule('rating', 'notEquals', '2')])).toEqual([[notTwo], [noRating]])
   expect(where([rule('title', 'contains', 'a'), rule('rating', 'notEquals', '2')])).toEqual([
     [title, notTwo],
     [title, noRating],
   ])
-  expect(where([rule('rating', 'notEquals', '2'), rule('tags', 'notContains', 'news')])).toEqual([
-    [notTwo, noNews],
-    [notTwo, noTags],
-    [noRating, noNews],
-    [noRating, noTags],
+  expect(where([rule('rating', 'notEquals', '2'), rule('title', 'notContains', 'b')])).toEqual([
+    [notTwo, noTitle],
+    [notTwo, untitled],
+    [noRating, noTitle],
+    [noRating, untitled],
   ])
 })
 
 test('joins groups with OR, and adds conditions such as a search to every group', () => {
-  const search = { field: 'values.title', op: 'like', value: 'lamp' }
+  const search = { field: 'values.title', op: 'contains', value: 'lamp', ignoreCase: true }
   const filter = [{ rules: [rule('views', 'lessThan', '3')] }, { rules: [rule('featured', 'equals', 'true')] }]
 
   expect(whereOf(lists, filter, [search]).where).toEqual([
@@ -115,11 +132,11 @@ test("leaves out rules that aren't finished, and counts those the list API can't
   const unfinished = [{}, rule('title', 'equals'), rule('title', 'equals', ' '), rule('views', 'greaterThan', 'many')]
   expect(whereOf(lists, [{ rules: unfinished }])).toEqual({ where: [], left: 0 })
 
-  // like matches anywhere, so starts with has no condition, and a link from before a field went has no field
-  const unsupported = [rule('title', 'startsWith', 'He'), rule('gone', 'equals', 'x'), rule('title', 'matches', 'x')]
+  // A link from before a field went has no field, and core may gain operators the API lacks
+  const unsupported = [rule('gone', 'equals', 'x'), rule('title', 'matches', 'x')]
   expect(whereOf(lists, [{ rules: [...unsupported, rule('views', 'equals', '1')] }, { rules: unsupported }])).toEqual({
     where: [[{ field: 'values.views', op: '=', value: 1 }]],
-    left: 6,
+    left: 4,
   })
 })
 
@@ -145,7 +162,8 @@ test('the list API finds what the rules match, missing values included', async (
     .execute()
 
   const titles = async (...groups: Array<Array<object>>) => {
-    const query = parseQuery(type, { where: JSON.stringify(where(...groups)), perPage: '100' })
+    const queries = { types: new Map([[type.name, type]]), maxDepth: 5, maxPerPage: 100 }
+    const query = parseQuery(type, { where: JSON.stringify(where(...groups)), perPage: '100' }, queries, true)
     const { data } = await listEntries<{ values: { title: string } }>(db.selectFrom('entries'), type, query)
     return data.map((entry) => entry.values.title).sort()
   }
@@ -153,6 +171,7 @@ test('the list API finds what the rules match, missing values included', async (
   expect(await titles([rule('tags', 'contains', 'news')])).toEqual(['Hello world'])
   expect(await titles([rule('tags', 'notContains', 'news')])).toEqual(['Goodbye', 'Newsroom'])
   expect(await titles([rule('tags', 'empty')])).toEqual(['Newsroom'])
+  expect(await titles([rule('title', 'startsWith', 'good')])).toEqual(['Goodbye'])
   expect(await titles([rule('featured', 'notEquals', 'true')])).toEqual(['Goodbye', 'Newsroom'])
   expect(await titles([rule('rating', 'equals', '2')])).toEqual(['Hello world'])
   expect(await titles([rule('views', 'greaterThan', '5')], [rule('title', 'contains', 'GOOD')])).toEqual([

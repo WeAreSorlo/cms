@@ -47,6 +47,30 @@ export const resolvesLinks = (field: FieldSchema) => isLink(field) || !!cmsInput
 // A type's top-level fields that with() can name, or that hold some
 export const linkFields = (type: ContentType) => type.fields.filter((field) => someField([field], resolvesLinks))
 
+// The types whose replies can hold an entry of a type, or with none, a media file, for a site that caches by type: the
+// type itself first, then those with a field anywhere in them that links to it, then those that link to them, and so
+// on. A field that links within its value, such as rich text, can link any entry and file.
+export function affectedBy(types: Map<string, ContentType>, changed?: ContentType) {
+  const linksTo = (field: FieldSchema, to?: ContentType) => {
+    if (field.type === 'relationship') {
+      const ids: Array<string> = field.options?.types ?? []
+      return !!to && (!ids.length || ids.includes(to.id))
+    }
+    return field.type === 'media' ? !to : !!cmsInputs[field.type]?.links
+  }
+  const found = changed ? [changed] : []
+  // What each pass looks for links to: the type, or media for a file, then each type found
+  const targets: Array<ContentType | undefined> = changed ? [changed] : [undefined]
+  for (let i = 0; i < targets.length; i++) {
+    for (const type of types.values()) {
+      if (found.includes(type) || !someField(type.fields, (field) => linksTo(field, targets[i]))) continue
+      found.push(type)
+      targets.push(type)
+    }
+  }
+  return found.map((type) => type.name)
+}
+
 // Inputs with each field that links within its value, such as rich text, calling found with what it links to as
 // pickValues reaches it, before its own pickValue
 const withOwnLinks = (

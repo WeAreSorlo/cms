@@ -60,7 +60,7 @@ Each content type is a JSON file in the site project's `schema/types` folder, na
 
 ## Lists
 
-Each type's list in the admin has a panel beside it with New, Bulk edit and Archive for the [ticked entries](bulk-editing.md), and a link to the archive, a search on the title field, and Filter, the Sorlo Forms conditions input over the type's top-level fields. The search and the filter stay in the URL, as in `#/types/blog?search=lamp`, so a link shares them. They become the list API's `where`, which has every operator but starts with, so the list leaves those rules out and says so. A search or filter on a hierarchical type lists the pages that match, rather than the tree. The Media page has the same, beside its type filter, over names, alt text, captions, MIME types, dimensions and upload dates.
+Each type's list in the admin has a panel beside it with New, Bulk edit and Archive for the [ticked entries](bulk-editing.md), and a link to the archive, a search on the title field, and Filter, the Sorlo Forms conditions input over the type's fields, those inside groups listed after their group, as "SEO › Title". The search and the filter stay in the URL, as in `#/types/blog?search=lamp`, so a link shares them. They become the list API's `where`, where contains, does not contain and starts with ignore case, equals heeds it, and a checkbox's contains finds one choice exactly. A rule the API can't express is left out, and the list says so. A search or filter on a hierarchical type lists the pages that match, rather than the tree. The Media page has the same, beside its type filter, over names, alt text, captions, MIME types, dimensions and upload dates.
 
 ## Relationship and media fields
 

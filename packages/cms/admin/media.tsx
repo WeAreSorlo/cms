@@ -177,15 +177,16 @@ export function MediaLibrary({ pick, query }: { pick?: Pick; query?: string }) {
   const { where, left } = whereOf(
     mediaFields,
     filterOf(filters.params),
-    [type && { field: 'mime', op: 'like', value: type }, search && { field: 'name', op: 'like', value: search }].filter(
-      (condition) => !!condition,
-    ),
+    [
+      type && { field: 'mime', op: 'contains', value: type, ignoreCase: true },
+      search && { field: 'name', op: 'contains', value: search, ignoreCase: true },
+    ].filter((condition) => !!condition),
   )
   // Any of the types, each with the filters, since groups join with OR
   const groups = pick?.types?.length
     ? pick.types.flatMap((type) =>
         (where.length ? where : [[]]).map((group) => [
-          { field: 'mime', op: 'like', value: type.replace(/\*$/, '') },
+          { field: 'mime', op: 'contains', value: type.replace(/\*$/, ''), ignoreCase: true },
           ...group,
         ]),
       )

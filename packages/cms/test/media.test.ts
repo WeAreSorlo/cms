@@ -343,9 +343,12 @@ test('lists media with filters on type and name, a page at a time', async () => 
     (await list(query)).data.map((media: { name: string }) => media.name)
 
   expect(await names()).toEqual(['Red logo.png', 'Team photo.jpg', 'Price list.pdf'])
-  const images = [[{ field: 'mime', op: 'like', value: 'image/' }]]
+  const images = [[{ field: 'mime', op: 'contains', value: 'image/' }]]
   expect(await names({ where: images, order: { createdAt: 'desc' } })).toEqual(['Team photo.jpg', 'Red logo.png'])
-  expect(await names({ where: [[{ field: 'name', op: 'like', value: 'LOGO' }]] })).toEqual(['Red logo.png'])
+  expect(await names({ where: [[{ field: 'name', op: 'contains', value: 'LOGO', ignoreCase: true }]] })).toEqual([
+    'Red logo.png',
+  ])
+  expect(await names({ where: [[{ field: 'name', op: 'contains', value: 'LOGO' }]] })).toEqual([])
   expect(await names({ where: [[{ field: 'width', op: '>', value: 1 }]] })).toEqual(['Red logo.png', 'Team photo.jpg'])
   expect((await list({ perPage: '2', page: '2' })).pagination).toEqual({ page: 2, perPage: 2, total: 3, lastPage: 2 })
 

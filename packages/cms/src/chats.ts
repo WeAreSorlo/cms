@@ -8,7 +8,7 @@ import { Database, isUuid, uuidv7 } from './db'
 import { idsOf } from './fields'
 import { imageOf, toAdminMedia } from './media'
 import { Proposal, proposals } from './proposals'
-import { StatusRow, listEntries, mediaFiles, parseQuery, withStatus } from './query'
+import { type Queries, StatusRow, listEntries, mediaFiles, parseQuery, withStatus } from './query'
 import { serverInputs } from './relations'
 import { chatSendSchema, chatTitleSchema, maxNamed } from './schemas'
 import { Tool, ToolContext, ToolReply, callTool, maxReply, tools } from './tools'
@@ -415,7 +415,11 @@ export function chatRoutes(
   // A list's entries that the person means by "these": those they ticked, in the order they ticked them, that are still
   // on the list, or in the archive for the archive, or else those the list's own query finds with its search and
   // filter, in its order. Past maxNamed, as the admin's line above the box says, only how many.
-  const theseOf = async (type: ContentType, { ticked, where, order, archived }: Record<string, unknown>) => {
+  const theseOf = async (
+    type: ContentType,
+    { ticked, where, order, archived }: Record<string, unknown>,
+    queries: Queries,
+  ) => {
     if (Array.isArray(ticked) && ticked.length) {
       if (ticked.length > maxNamed) return { ticked: true, count: ticked.length, ids: [], gone: 0 }
       const ids = [...new Set(ticked.filter(isUuid))]
@@ -434,12 +438,17 @@ export function chatRoutes(
     if (where === undefined) return undefined
     const from = withStatus(db).where('archived_at', archived === true ? 'is not' : 'is', null)
     try {
-      const query = parseQuery(type, {
-        where: JSON.stringify(where),
-        ...(order !== undefined && { order: JSON.stringify(order) }),
-        page: '1',
-        perPage: String(maxNamed),
-      })
+      const query = parseQuery(
+        type,
+        {
+          where: JSON.stringify(where),
+          ...(order !== undefined && { order: JSON.stringify(order) }),
+          page: '1',
+          perPage: String(maxNamed),
+        },
+        { ...queries, maxPerPage: maxNamed },
+        true,
+      )
       const { data, pagination } = await listEntries<StatusRow>(from, type, query)
       return { ticked: false, count: pagination.total, ids: data.map((row) => row.id), gone: 0 }
     } catch {
@@ -451,7 +460,7 @@ export function chatRoutes(
   // Where the person is, as the admin says. Only ids the server checks and type names reach the model, never text
   // people write, such as titles, searches or filters, since a system message carries the weight of instructions. A
   // message with files attached has those for "this" instead of the file last opened in the media library.
-  const pageOf = async (page: unknown, attached: boolean) => {
+  const pageOf = async (page: unknown, attached: boolean, queries: Queries) => {
     const sent = (page && typeof page === 'object' ? page : {}) as Record<string, unknown>
     const { entry, version, type, form, media, schema } = sent
     const found =
@@ -482,7 +491,7 @@ export function chatRoutes(
     }
     if (listed) {
       const on = `The person is on ${sent.archived === true ? 'the archive' : 'the list'} of ${listed.label}, the ${listed.name} type`
-      const these = await theseOf(listed, sent)
+      const these = await theseOf(listed, sent, queries)
       if (!these) return `${on}.`
       const there = sent.archived === true ? 'in the archive' : 'on the list'
       const gone =
@@ -743,7 +752,12 @@ export function chatRoutes(
     const theirs = files.length
       ? 'They attached files to this message, so “this image”, “this file”, “these images” and “these files” mean those.'
       : ''
-    const where = [now, await pageOf(body?.page, files.length > 0), theirs, await changes.outcomes(chat.id, since)]
+    const where = [
+      now,
+      await pageOf(body?.page, files.length > 0, c.var.queries),
+      theirs,
+      await changes.outcomes(chat.id, since),
+    ]
       .filter(Boolean)
       .join(' ')
     try {

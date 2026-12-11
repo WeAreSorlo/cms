@@ -212,37 +212,105 @@ export type Operator =
   | '>='
   | '<'
   | '<='
-  | 'like'
-  | 'not like'
+  | 'contains'
+  | 'not contains'
+  | 'starts with'
+  | 'ends with'
   | 'in'
   | 'not in'
   | 'between'
   | 'not between'
   | 'exists'
   | 'not exists'
+  | 'includes'
+  | 'not includes'
 
-// What a query can filter and sort by, named as the API names them, with the value each holds
-type Fields<E extends Entry> = {
+// An entry's properties that a query can filter and sort by, with the values they hold. Sent as JSON, so a Date
+// goes as its ISO timestamp.
+type Properties = {
   id: string
   slug: string
   uri: string
   parentId: string
   position: number
-  // Sent as JSON, so a Date goes as its ISO timestamp
   createdAt: string | Date
   updatedAt: string | Date
-} & { [K in keyof E['values'] & string as `values.${K}`]: Exclude<E['values'][K], undefined> }
+  publishedAt: string | Date
+}
 
-// The value an operator takes. like matches text, which the other entry properties aren't.
+// A media file's, through a media field
+type MediaProperties = {
+  id: string
+  name: string
+  mime: string
+  size: number
+  width: number
+  height: number
+  alt: string
+  caption: string
+  createdAt: string | Date
+  updatedAt: string | Date
+}
+
+// Each property's path, after P, with its value
+type PropertyPairs<F, P extends string> = { [K in keyof F & string]: [`${P}${K}`, F[K]] }[keyof F & string]
+
+// Each field's path in values V, after P, with the value a condition on it compares: inside groups, and with H, through
+// a link to what it links to. A link's own path compares its ID or IDs, and rich text's tree has no paths inside it.
+type Pairs<V, P extends string, H extends boolean> = {
+  [K in keyof V & string]-?: Pair<NonNullable<V[K]>, `${P}${K}`, H>
+}[keyof V & string]
+
+type Pair<T, P extends string, H extends boolean> = T extends Entry | Media
+  ? [P, string] | (H extends true ? Through<T, P> : never)
+  : T extends Array<infer I extends Entry | Media>
+    ? [P, Array<string>] | (H extends true ? Through<I, P> : never)
+    : T extends { root: { type: 'root' } } | Array<unknown>
+      ? [P, T]
+      : T extends object
+        ? [P, T] | Pairs<T, `${P}.`, H>
+        : [P, T]
+
+// What a link links to, by the names a query of it takes
+type Through<T, P extends string> = T extends Media
+  ? PropertyPairs<MediaProperties, `${P}.`>
+  : T extends Entry
+    ? EntryPairs<T, `${P}.`, false>
+    : never
+
+// An entry's paths: its properties, and its values', with H through one link, as with() resolves them one level deep
+type EntryPairs<E extends Entry, P extends string, H extends boolean> =
+  | PropertyPairs<Properties, P>
+  | Pairs<H extends true ? Merge<E, ResolvedOf<E, 1>>['values'] : E['values'], `${P}values.`, H>
+
+// What a query can filter and sort by, named as the API names them, such as values.seo.title or values.author.slug,
+// with the value each holds. Paths through more than one link go through query().
+type Fields<E extends Entry> = { [X in EntryPairs<E, '', true> as X[0]]: X[1] }
+type FieldValue<E extends Entry, F> = Fields<E> extends infer M ? (F extends keyof M ? M[F] : never) : never
+
+// How a condition compares text: every comparison heeds case unless ignoreCase is true
+export interface CompareOptions {
+  ignoreCase?: boolean
+}
+
+// The options a comparison takes, which only text has
+type Compared<V> = [options?: [V] extends [string] ? CompareOptions : never]
+
+// The value an operator takes, then its options. Those on text match text, which the other entry properties aren't,
+// and includes takes one of a list's values.
 type Value<F, V, O extends Operator> = O extends 'exists' | 'not exists'
   ? []
   : O extends 'in' | 'not in'
-    ? [value: Array<V>]
+    ? [value: Array<V>, ...Compared<V>]
     : O extends 'between' | 'not between'
       ? [value: [V, V]]
-      : O extends 'like' | 'not like'
-        ? [value: F extends 'slug' | 'uri' | `values.${string}` ? string : never]
-        : [value: V]
+      : O extends 'contains' | 'not contains' | 'starts with' | 'ends with'
+        ? [value: F extends 'slug' | 'uri' | `values.${string}` ? string : never, options?: CompareOptions]
+        : O extends 'includes' | 'not includes'
+          ? [value: V extends Array<infer I> ? I : never]
+          : O extends '=' | '!='
+            ? [value: V, ...Compared<V>]
+            : [value: V]
 
 // A request the CMS refused or couldn't answer, with its HTTP status and the API's { message }, or on a 422, its
 // validation report, for a Sorlo Forms form's applyReport
@@ -267,7 +335,14 @@ export interface Condition {
   field: string
   op: Operator
   value?: unknown
+  ignoreCase?: boolean
 }
+
+// Groups joined by OR, each of conditions that must all match, among them nots, which match what their groups don't
+export type Where<C = Condition> = Array<Array<C | { not: Where<C> }>>
+
+// Where as a list's filters or an AI client send it, which the CMS checks
+type LooseWhere = Where<{ field: string; op: string; value?: unknown; ignoreCase?: boolean }>
 
 // How a request reaches the CMS: a method, a path under its address, and JSON or FormData
 type Request = (method: string, path: string, body?: unknown) => Promise<any>
@@ -285,7 +360,7 @@ const queryOf = (params: Record<string, unknown>) => {
 
 // What a list takes besides its filters: its sorting, page and page size
 export interface ListQuery {
-  where?: Array<Array<{ field: string; op: string; value?: unknown }>>
+  where?: LooseWhere
   order?: Record<string, 'asc' | 'desc'>
   page?: number
   perPage?: number
@@ -326,6 +401,48 @@ const orNull = <T>(found: Promise<T>) =>
     throw error
   })
 
+// Conditions on a type's entries, in groups joined by OR, as where() and its kin build them
+class Conditions<E extends Entry> {
+  protected clauses: Where = []
+
+  // A condition the entries must also match
+  where<F extends keyof Fields<E> & string, O extends Operator>(
+    field: F,
+    op: O,
+    ...[value, options]: Value<F, FieldValue<E, F>, O>
+  ) {
+    return this.#also({ field, op, value, ...options })
+  }
+
+  // A condition that starts another group, so entries can match it instead of the groups before
+  orWhere<F extends keyof Fields<E> & string, O extends Operator>(
+    field: F,
+    op: O,
+    ...[value, options]: Value<F, FieldValue<E, F>, O>
+  ) {
+    this.clauses.push([{ field, op, value, ...options }])
+    return this
+  }
+
+  // Conditions the entries must also not match, which build() adds, in groups of their own. An entry missing a field
+  // they test doesn't match them, so it matches their not.
+  whereNot(build: (conditions: Conditions<E>) => Conditions<E>) {
+    return this.#also({ not: build(new Conditions<E>()).clauses })
+  }
+
+  // Conditions an entry can not match instead of the groups before
+  orWhereNot(build: (conditions: Conditions<E>) => Conditions<E>) {
+    this.clauses.push([{ not: build(new Conditions<E>()).clauses }])
+    return this
+  }
+
+  #also(clause: Where[number][number]) {
+    if (!this.clauses.length) this.clauses.push([])
+    this.clauses[this.clauses.length - 1].push(clause)
+    return this
+  }
+}
+
 // A chainable query for one content type's entries, returning them with the fields K resolved, D levels deep, or their
 // drafts when P is true, and with S their values as saved. It also makes and acts on the type's entries.
 class EntriesQuery<
@@ -334,11 +451,9 @@ class EntriesQuery<
   D extends number = DefaultDepth,
   P extends boolean = false,
   S extends boolean = false,
-> {
+> extends Conditions<E> {
   #request: Request
   #type: string
-  // Groups joined by OR, each a list of conditions that must all match, as the API takes them
-  #where: Array<Array<Condition>> = []
   #order: Record<string, 'asc' | 'desc'> = {}
   #with = new Set<string>()
   #depth?: number
@@ -347,6 +462,7 @@ class EntriesQuery<
   #archived = false
 
   constructor(request: Request, type: string, drafts: boolean) {
+    super()
     this.#request = request
     this.#type = type
     this.#drafts = drafts
@@ -361,27 +477,6 @@ class EntriesQuery<
     return { status: this.#drafts ? 'draft' : undefined, values: this.#stored ? 'stored' : undefined }
   }
 
-  // A condition the entries must also match
-  where<F extends keyof Fields<E> & string, O extends Operator>(
-    field: F,
-    op: O,
-    ...[value]: Value<F, Fields<E>[F], O>
-  ) {
-    if (!this.#where.length) this.#where.push([])
-    this.#where[this.#where.length - 1].push({ field, op, value })
-    return this
-  }
-
-  // A condition that starts another group, so entries can match it instead of the groups before
-  orWhere<F extends keyof Fields<E> & string, O extends Operator>(
-    field: F,
-    op: O,
-    ...[value]: Value<F, Fields<E>[F], O>
-  ) {
-    this.#where.push([{ field, op, value }])
-    return this
-  }
-
   orderBy(field: keyof Fields<E> & string, direction: 'asc' | 'desc' = 'asc') {
     this.#order[field] = direction
     return this
@@ -389,14 +484,8 @@ class EntriesQuery<
 
   // Filters and sorting as the API takes them, such as from a list's filters or an AI client, in place of where() and
   // orderBy(). The CMS checks them, since they're typed loosely.
-  query({
-    where,
-    order,
-  }: {
-    where?: Array<Array<{ field: string; op: string; value?: unknown }>>
-    order?: Record<string, 'asc' | 'desc'>
-  }) {
-    if (where) this.#where = where.map((group) => [...group]) as Array<Array<Condition>>
+  query({ where, order }: { where?: LooseWhere; order?: Record<string, 'asc' | 'desc'> }) {
+    if (where) this.clauses = where.map((group) => [...group]) as Where
     if (order) this.#order = { ...order }
     return this
   }
@@ -436,7 +525,7 @@ class EntriesQuery<
     return {
       ...this.#read,
       archived: this.#archived,
-      where: this.#where.length ? this.#where : undefined,
+      where: this.clauses.length ? this.clauses : undefined,
       order: Object.keys(this.#order).length ? this.#order : undefined,
     }
   }
@@ -452,11 +541,11 @@ class EntriesQuery<
     return (await this.paginate(1)).data[0] ?? null
   }
 
-  // Every matching entry, fetching the pages in turn
-  async all() {
+  // Every matching entry, fetching the pages in turn, up to the CMS's delivery.maxPerPage a page
+  async all(perPage = 100) {
     const entries: Array<Result<E, K, D, P, S>> = []
     for (let page = 1, lastPage = 1; page <= lastPage; page++) {
-      const { data, pagination } = await this.paginate(100, page)
+      const { data, pagination } = await this.paginate(perPage, page)
       entries.push(...data)
       lastPage = pagination.lastPage
     }

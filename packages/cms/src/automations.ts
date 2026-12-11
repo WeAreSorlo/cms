@@ -1,6 +1,6 @@
 import type { AutomationOptions, MailOptions, WebhookOptions } from '.'
 import type { ApiEnv } from './access'
-import { ActionFailed, actions, webhookNetworks } from './actions'
+import { ActionFailed, type EventRow, actions, webhookNetworks } from './actions'
 import {
   baseInputSchemaFields,
   evaluateCondition,
@@ -12,6 +12,7 @@ import {
 } from './core'
 import { Database, isUuid, uuidv7 } from './db'
 import { BothNamed, RunRow, listRuns, nameOf, parseRunQuery, personOf } from './query'
+import { affectedBy } from './relations'
 import { automationSchema } from './schemas'
 import type { ContentType } from './types'
 import type { ConditionGroup } from '@sorlo/forms'
@@ -172,7 +173,7 @@ export function automationRoutes(db: Kysely<Database>, types: Map<string, Conten
   // A page of an automation's runs, each a try of one of its actions, with the event it was for
   app.get('/automations/:id/runs', async (c) => {
     const row = await find(c.req.param('id'))
-    const { data, pagination } = await listRuns(db, row.id, parseRunQuery(c.req.query()))
+    const { data, pagination } = await listRuns(db, row.id, parseRunQuery(c.req.query(), c.var.queries.maxPerPage))
     const ids = [...new Set(data.map((run) => run.event_id))]
     const found = ids.length
       ? await db.selectFrom('events').select(['id', 'name', 'created_at']).where('id', 'in', ids).execute()
@@ -205,6 +206,16 @@ export function createWorker(
   }
   const reaches = webhookNetworks(allowNetworks)
 
+  // An event with the types it affects in its data, worked out from the types as they are now, for an entry's event
+  // from its type, and for a media file's from media
+  const affecting = <E extends EventRow>(event: E): E => {
+    const kind = event.name.split('.')[0]
+    if (kind !== 'entry' && kind !== 'media') return event
+    const type = kind === 'entry' ? types.get(event.data.entry?.type) : undefined
+    if (kind === 'entry' && !type) return event
+    return { ...event, data: { ...event.data, affects: affectedBy(types, type) } }
+  }
+
   // Queues a run of the first action of each automation that each new event triggers, then marks the events as
   // dispatched, all or nothing. Returns how many events it took.
   const dispatch = () =>
@@ -226,7 +237,7 @@ export function createWorker(
           .filter(
             (automation) =>
               automation.triggers.includes(event.name) &&
-              evaluateConditions(asField(automation.conditions), [event.data]),
+              evaluateConditions(asField(automation.conditions), [affecting(event).data]),
           )
           .map((automation) => ({
             id: uuidv7(),
@@ -283,7 +294,7 @@ export function createWorker(
       let result: Pick<RunRow, 'status' | 'response' | 'error'>
       try {
         if (!action) throw new ActionFailed('The automation no longer has this action.')
-        const response = await action.run(settings, event, { db: trx, types, automation, mail, reaches })
+        const response = await action.run(settings, affecting(event), { db: trx, types, automation, mail, reaches })
         result = { status: 'succeeded', response, error: null }
       } catch (error) {
         const response = error instanceof ActionFailed ? error.response : null

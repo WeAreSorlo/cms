@@ -1,6 +1,7 @@
 import { Database } from './db'
 import { type HookSource, type Run, type SiteHooks, Write } from './hooks'
 import { hashToken } from './passwords'
+import type { Queries } from './query'
 import { markActive, sessionCookie } from './users'
 import { Context, MiddlewareHandler } from 'hono'
 import { getCookie } from 'hono/cookie'
@@ -77,7 +78,8 @@ export interface Inside {
 
 export type ApiEnv = {
   Bindings: { sorlo?: Inside }
-  Variables: { user: User; origin?: string; principal: Principal; db: Kysely<Database> }
+  // queries: how filters and sorts reach through links, and the most a page holds
+  Variables: { user: User; origin?: string; principal: Principal; db: Kysely<Database>; queries: Queries }
 }
 
 const nothing: Principal = { kind: 'none', user: null, allowed: new Set() }

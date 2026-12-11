@@ -107,10 +107,15 @@ test('filters with groups of conditions, any group matching when all its conditi
   const condition = (field: string, op: string, value?: unknown) => ({ field, op, value })
 
   expect(
-    await find({ where: [[condition('values.featured', '=', true)], [condition('values.title', 'like', 'HELLO')]] }),
+    await find({
+      where: [
+        [condition('values.featured', '=', true)],
+        [{ ...condition('values.title', 'contains', 'HELLO'), ignoreCase: true }],
+      ],
+    }),
   ).toEqual(['release-1', 'hello-world'])
   expect(
-    await find({ where: [[condition('values.views', '>', 5), condition('values.title', 'not like', '2.0')]] }),
+    await find({ where: [[condition('values.views', '>', 5), condition('values.title', 'not contains', '2.0')]] }),
   ).toEqual(['release-1', 'done'])
 
   // Values compare as their JSON types, so 10 sorts after 7 and true only matches true
@@ -123,14 +128,14 @@ test('filters with groups of conditions, any group matching when all its conditi
   expect(await find({ where: [[condition('values.views', 'in', [5, 50])]] })).toEqual(['hello-world', 'release-2'])
   expect(await find({ where: [[condition('values.views', 'not in', [5, 50])]] })).toEqual(['release-1', 'done'])
   expect(await find({ where: [[condition('values.featured', '!=', true)]] })).toEqual(['release-2'])
-  expect(await find({ where: [[condition('values.title', 'like', '100%')]] })).toEqual(['done'])
+  expect(await find({ where: [[condition('values.title', 'contains', '100%')]] })).toEqual(['done'])
 
   // An empty list counts as no value, as core's isEmptyValue sees it
   expect(await find({ where: [[condition('values.featured', 'exists')]] })).toEqual(['release-1', 'release-2'])
   expect(await find({ where: [[condition('values.blocks', 'exists')]] })).toEqual([])
   expect(await find({ where: [[condition('values.featured', 'not exists')]] })).toEqual(['hello-world', 'done'])
 
-  expect(await find({ where: [[condition('slug', 'like', 'release')]] })).toEqual(['release-1', 'release-2'])
+  expect(await find({ where: [[condition('slug', 'contains', 'release')]] })).toEqual(['release-1', 'release-2'])
   expect(await find({ where: [[condition('createdAt', '<', '2026-02-15')]] })).toEqual(['release-1', 'hello-world'])
   expect(await find({ where: [[condition('id', '=', ids.hello)]] })).toEqual(['hello-world'])
 })
@@ -151,7 +156,7 @@ test("rejects a query it can't check against the type", async () => {
   expect(await rejects(where({ field: 'title', op: '=', value: 'Hi' }))).toEqual({
     message:
       'Unknown field "title". Use values.<name> for one of blog\'s fields, ' +
-      'or one of id, slug, uri, parentId, position, createdAt, updatedAt.',
+      'or one of id, slug, uri, parentId, position, createdAt, updatedAt, publishedAt.',
   })
   expect(await rejects(where({ field: 'values.editor', op: '=', value: 'Ada' }))).toEqual({
     message: expect.stringContaining('Unknown field "values.editor".'),
@@ -162,8 +167,8 @@ test("rejects a query it can't check against the type", async () => {
   expect(await rejects(where({ field: 'values.views', op: 'in', value: 5 }))).toEqual({
     message: 'values.views in needs a list of values.',
   })
-  expect(await rejects(where({ field: 'position', op: 'like', value: '1' }))).toEqual({
-    message: "position can't use like.",
+  expect(await rejects(where({ field: 'position', op: 'contains', value: '1' }))).toEqual({
+    message: "position can't use contains.",
   })
   expect(await rejects(where({ field: 'createdAt', op: '>', value: 'yesterday' }))).toEqual({
     message: 'createdAt > needs a timestamp.',
@@ -189,7 +194,7 @@ test('takes as many conditions and sort fields as a query needs, and like values
   const order = Object.fromEntries(
     ['values.title', 'values.views', 'createdAt', 'slug', 'id', 'position'].map((field) => [field, 'asc']),
   )
-  const like = [[{ field: 'values.title', op: 'like', value: 'a'.repeat(1000) }]]
+  const like = [[{ field: 'values.title', op: 'contains', value: 'a'.repeat(1000) }]]
 
   for (const params of [{ where: groups }, { order }, { where: like }]) {
     expect((await get(`/types/blog/entries?${query(params)}`)).status).toBe(200)

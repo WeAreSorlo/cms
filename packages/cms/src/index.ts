@@ -169,6 +169,9 @@ export interface DeliveryOptions {
   // The most linked entries and files one reply can hold, counting each place it shows one, 2,000 if not given.
   // Infinity lifts it, which we advise against: a few entries that link to each other can make a reply of gigabytes.
   maxLinks?: number
+  // The most entries, files or submissions a page of a list can hold, 100 if not given. maxLinks still caps a page
+  // that resolves links, so a big page can't multiply how many it holds.
+  maxPerPage?: number
 }
 
 // Who can use the public form routes, and how often

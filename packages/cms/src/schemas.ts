@@ -350,6 +350,13 @@ function eventFields(types: Iterable<HasFields & { name: string }>, forms: Array
     { value: 'form.name', label: 'Form name' },
     { value: 'submission.spam', label: 'Spam', type: 'boolean' },
     { value: 'media.mime', label: 'File type', example: 'image/png' },
+    // What a site that caches by type refreshes: the entry's type, or for media, the types with media, and those
+    // that link to them
+    {
+      value: 'affects',
+      label: 'Types it affects',
+      choices: typeList.map((type) => ({ value: type.name, label: type.label })),
+    },
     ...fieldsOf(typeList, 'entry.values.'),
     ...fieldsOf(formList, 'submission.values.'),
   ]
@@ -357,9 +364,9 @@ function eventFields(types: Iterable<HasFields & { name: string }>, forms: Array
 
 // The paths into each kind of event's data, by the first part of the event's name, such as entry in entry.published
 const eventData = new Map([
-  ['entry', ['entry.']],
+  ['entry', ['entry.', 'affects']],
   ['submission', ['form.', 'submission.']],
-  ['media', ['media.']],
+  ['media', ['media.', 'affects']],
 ])
 
 // An automation, rendered by the admin's automation editor and checked by its routes. Its conditions are core's

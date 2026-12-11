@@ -144,7 +144,7 @@ test("the query builder sends the delivery API's query format", async () => {
   const { data, pagination } = await cms
     .entries('blog')
     .where('values.featured', '=', true)
-    .orWhere('values.title', 'like', 'hello')
+    .orWhere('values.title', 'contains', 'hello', { ignoreCase: true })
     .where('values.views', '>', 1)
     .orderBy('values.views', 'desc')
     .paginate(10)
@@ -156,7 +156,7 @@ test("the query builder sends the delivery API's query format", async () => {
     where: JSON.stringify([
       [{ field: 'values.featured', op: '=', value: true }],
       [
-        { field: 'values.title', op: 'like', value: 'hello' },
+        { field: 'values.title', op: 'contains', value: 'hello', ignoreCase: true },
         { field: 'values.views', op: '>', value: 1 },
       ],
     ]),
@@ -173,12 +173,14 @@ test('the delivery API takes every shape of value the builder sends', async () =
   expect(await find(blog().where('values.views', 'in', [5, 50]))).toEqual(['hello-world', 'release-2'])
   expect(await find(blog().where('values.views', 'not between', [0, 9]))).toEqual(['release-1', 'release-2'])
   expect(await find(blog().where('values.featured', 'exists'))).toEqual(['release-1', 'release-2'])
-  expect(await find(blog().where('slug', 'not like', 'post').where('createdAt', '<', new Date('2026-02-15')))).toEqual([
-    'release-1',
-    'hello-world',
-  ])
+  expect(
+    await find(blog().where('slug', 'not contains', 'post').where('createdAt', '<', new Date('2026-02-15'))),
+  ).toEqual(['release-1', 'hello-world'])
 
-  const { data, pagination } = await blog().where('slug', 'like', 'post').orderBy('createdAt', 'asc').paginate(40, 3)
+  const { data, pagination } = await blog()
+    .where('slug', 'contains', 'post')
+    .orderBy('createdAt', 'asc')
+    .paginate(40, 3)
   expect(data).toHaveLength(20)
   expect(pagination).toEqual({ page: 3, perPage: 40, total: 100, lastPage: 3 })
 })

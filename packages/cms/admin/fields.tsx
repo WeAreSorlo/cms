@@ -244,7 +244,8 @@ function EntrySearch({
   useEffect(() => {
     if (!type) return
     const field = type.titleField ? `values.${type.titleField}` : type.slugField && 'slug'
-    const where: Array<Array<Condition>> = query.search && field ? [[{ field, op: 'like', value: query.search }]] : []
+    const where: Array<Array<Condition>> =
+      query.search && field ? [[{ field, op: 'contains', value: query.search, ignoreCase: true }]] : []
 
     // A slow reply to an earlier search mustn't replace a newer one
     let current = true
