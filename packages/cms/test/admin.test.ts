@@ -44,7 +44,7 @@ test("no other site can frame the admin, its page or its files, but the API's re
     expect(reply.headers.get('content-security-policy'), path).toBe("frame-ancestors 'none'")
   }
 
-  const api = await app.request('/api/types')
+  const api = await app.request('/v1/types')
   expect(api.headers.get('x-frame-options')).toBeNull()
   expect(api.headers.get('content-security-policy')).toBeNull()
 })

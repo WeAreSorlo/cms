@@ -366,7 +366,7 @@ test('dev runs what migrate would as it starts, then prints the link that makes 
     const [, link, code] = stdout.match(/Make the first at (\S+#\/setup\/(\S+))\n/)!
     expect(link).toBe(`http://localhost:${port}/admin/#/setup/${code}`)
 
-    const made = await fetch(`http://127.0.0.1:${port}/api/session/setup`, {
+    const made = await fetch(`http://127.0.0.1:${port}/v1/session/setup`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ name: 'Ada', email: 'ada@example.com', password: 'correct horse', code }),

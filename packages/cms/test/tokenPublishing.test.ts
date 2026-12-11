@@ -5,7 +5,7 @@ import { hashToken } from '../src/passwords'
 import { callTool, tools } from '../src/tools'
 import type { ContentType } from '../src/types'
 import { db } from './database'
-import { setUp, types as fixtureTypes } from './fixtures'
+import { setUp, toolContext, types as fixtureTypes } from './fixtures'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { afterAll, beforeAll, expect, test } from 'vitest'
@@ -75,7 +75,7 @@ afterAll(() => db.destroy())
 // As the person with the cookie, or as no one with ''
 const admin = async (app: App, method: string, path: string, body?: unknown, as = cookie) => {
   const headers = { ...(as && { cookie: as }), origin: 'http://localhost', 'content-type': 'application/json' }
-  const response = await app.request(`/api${path}`, { method, headers, body: JSON.stringify(body) })
+  const response = await app.request(`/v1${path}`, { method, headers, body: JSON.stringify(body) })
   return { status: response.status, body: response.status === 204 ? null : await response.json() }
 }
 
@@ -213,17 +213,11 @@ test('only a Publish token, where the site allows it, gets the tools that publis
   // without Publish changes anyway is refused
   expect(toolSpecs.map((spec) => spec.name)).not.toEqual(expect.arrayContaining(['publish_entries']))
   expect(toolSpecs.map((spec) => spec.name)).not.toEqual(expect.arrayContaining(['open_form']))
-  const context = {
-    db,
-    types,
-    migrations: async () => ({}),
-    user: { id: userId, email: 'ada@example.com', name: 'Ada' },
-    origin: 'http://cms.test',
-  }
+  const user = { id: userId, email: 'ada@example.com', name: 'Ada' }
   for (const writes of [{ token: uuidv7() }, { chat: uuidv7(), call: 'toolu_1' }, undefined]) {
     const reply = await callTool(
       tools.find((tool) => tool.name === 'publish_entries')!,
-      { ...context, writes },
+      toolContext(publishing, user, writes, { types }),
       {
         entries: [{ id: uuidv7(), version: 1 }],
       },
@@ -416,7 +410,7 @@ test('open_form opens only forms that have never been open, and a publish names 
       'open_form opens it.',
   )
   const submit = () =>
-    publishing.request(`/v1/forms/${form.id}`, {
+    publishing.request(`/v1/forms/${form.id}/submissions`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ email: 'lin@example.com' }),
@@ -540,7 +534,9 @@ test("a person's take-down holds whatever becomes of the versions that went live
 
   // The mark is in no reply
   expect(JSON.stringify((await call(client, 'get_entry', { id: recall.id })).data)).not.toMatch(/taken/i)
-  expect(JSON.stringify((await admin(publishing, 'GET', `/entries/${recall.id}`)).body)).not.toMatch(/taken/i)
+  expect(
+    JSON.stringify((await admin(publishing, 'GET', `/entries/${recall.id}?status=draft&values=stored`)).body),
+  ).not.toMatch(/taken/i)
 
   // A person's publish ends it, and the token publishes its changes from then on
   await admin(capped, 'PUT', `/entries/${recall.id}`, {
@@ -632,14 +628,12 @@ test("a token's save replies the version it wrote, even with a person's save lan
       return result
     },
   })
-  const context = {
-    db: racing,
-    types,
-    migrations: async () => ({}),
-    user: { id: userId, email: 'ada@example.com', name: 'Ada' },
-    origin: 'http://cms.test',
-    writes: { token: tokenId, publish: true },
-  }
+  const context = toolContext(
+    publishing,
+    { id: userId, email: 'ada@example.com', name: 'Ada' },
+    { token: tokenId, publish: true },
+    { db: racing, types },
+  )
   // A relationship makes its check, after the save, read the database
   const update_entry = tools.find((tool) => tool.name === 'update_entry')!
   const reply = await callTool(update_entry, context, {

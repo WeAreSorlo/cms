@@ -6,7 +6,7 @@ import { hashToken } from '../src/passwords'
 import { ToolContext, callTool, tools } from '../src/tools'
 import { type ContentType, checkType } from '../src/types'
 import { db } from './database'
-import { setUp, types as fixtureTypes } from './fixtures'
+import { setUp, toolContext, types as fixtureTypes } from './fixtures'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { FSDriver } from 'flydrive/drivers/fs'
@@ -137,13 +137,13 @@ function scripted(...script: Array<Step>) {
 
 const admin = async (app: App, method: string, path: string, body?: unknown, as = cookie) => {
   const headers = { cookie: as, origin: 'http://localhost', 'content-type': 'application/json' }
-  const response = await app.request(`/api${path}`, { method, headers, body: JSON.stringify(body) })
+  const response = await app.request(`/v1${path}`, { method, headers, body: JSON.stringify(body) })
   return { status: response.status, body: response.status === 204 ? null : await response.json() }
 }
 
 // Sends a message from a page of the admin and waits for the reply's events
 async function ask(app: App, chat: string, text: string, as = cookie, page?: Record<string, unknown>) {
-  const response = await app.request(`/api/chats/${chat}/messages`, {
+  const response = await app.request(`/v1/chats/${chat}/messages`, {
     method: 'POST',
     headers: { cookie: as, origin: 'http://localhost', 'content-type': 'application/json' },
     body: JSON.stringify({ text, page }),
@@ -186,14 +186,8 @@ const eventCount = async () =>
 
 // A tool as a token calls it, with Save drafts or without
 async function asToken(token: string | undefined, name: string, input: unknown) {
-  const context: ToolContext = {
-    db,
-    types,
-    migrations: async () => ({}),
-    user: { id: userId, email: 'ada@example.com', name: 'Ada' },
-    origin: 'http://cms.test',
-    ...(token && { writes: { token } }),
-  }
+  const user = { id: userId, email: 'ada@example.com', name: 'Ada' }
+  const context = toolContext(createApp(db, types), user, token ? { token } : undefined, { types })
   const { content, isError } = await callTool(
     tools.find((tool) => tool.name === name)!,
     context,
@@ -340,7 +334,7 @@ test('no tool publishes, unpublishes, archives or deletes, or touches types with
     "It doesn't pass its checks:\nfields.size.options.choices: This field is required.",
   )
   const submit = () =>
-    app.request(`/v1/forms/${form.data.id}`, {
+    app.request(`/v1/forms/${form.data.id}/submissions`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ email: 'lin@example.com' }),
@@ -404,7 +398,7 @@ test('the assistant proposes, and Apply saves the draft as the person, linked to
   const [latest] = (await admin(app, 'GET', `/entries/${id}/versions`)).body.data
   expect(latest.via).toEqual({ kind: 'chat', id: chat, name: 'Add an exclamation mark to the title' })
   // A draft, with the live copy as it was
-  expect((await admin(app, 'GET', `/entries/${id}`)).body.data.status).toBe('changed')
+  expect((await admin(app, 'GET', `/entries/${id}?status=draft&values=stored`)).body.data.status).toBe('changed')
 
   const again = await admin(app, 'POST', `/chats/${chat}/proposals/apply`, { ids: [proposal.id] })
   expect(again.body.data).toEqual([
@@ -428,7 +422,7 @@ test('the assistant proposes, and Apply saves the draft as the person, linked to
   ] as const) {
     expect((await admin(app, method, path, body, bob.cookie)).status).toBe(404)
   }
-  const message = await app.request(`/api/chats/${chat}/messages`, {
+  const message = await app.request(`/v1/chats/${chat}/messages`, {
     method: 'POST',
     headers: { cookie: bob.cookie, origin: 'http://localhost', 'content-type': 'application/json' },
     body: JSON.stringify({ text: 'Hello' }),
@@ -691,7 +685,7 @@ test("a file's details are proposed after view_media shows the images, and apply
   const upload = async (bytes: Uint8Array | string, name: string) => {
     const body = new FormData()
     body.append('file', new File([bytes as BlobPart], name))
-    const response = await setup.request('/api/media', {
+    const response = await setup.request('/v1/media', {
       method: 'POST',
       headers: { cookie, origin: 'http://localhost' },
       body,
@@ -760,7 +754,7 @@ test("a file's details are proposed after view_media shows the images, and apply
   expect(requests[2].messages.at(-1)!.content[0].content[1].text).toContain("There's no file with this id.")
 
   // A file changed by hand meanwhile keeps the change
-  const edited = await setup.request(`/api/media/${mark.id}`, {
+  const edited = await setup.request(`/v1/media/${mark.id}`, {
     method: 'PUT',
     headers: { cookie, origin: 'http://localhost', 'content-type': 'application/json' },
     body: JSON.stringify({ name: 'mark.svg', alt: 'Our mark' }),
@@ -834,7 +828,7 @@ test('a list sends the entries "these" means, as the line above the box says, ea
       order: JSON.stringify(order),
       archived: `${archived}`,
     })
-    return (await admin(setup, 'GET', `/types/blog/entries?${query}`)).body
+    return (await admin(setup, 'GET', `/types/blog/entries?status=draft&values=stored&${query}`)).body
   }
 
   // Ticked entries, in the order they were ticked
@@ -1275,4 +1269,30 @@ test('a round another tab beat to the chat leaves none of its proposals waiting,
   expect(row).toMatchObject({ status: 'skipped', decided_at: null })
   await ask(app, chat, 'Did it work?')
   expect(requests.at(-1)!.messages.at(-1)!.content[0].text).not.toContain(row.id)
+})
+
+test('two Applies of one proposal at once save it once', async () => {
+  const { app } = scripted()
+  const id = await post(app, 'twice')
+  const chat = await newChat(app)
+  const proposal = uuidv7()
+  await db
+    .insertInto('proposals')
+    .values({
+      id: proposal,
+      chat_id: chat,
+      call_id: 'toolu_1',
+      kind: 'entry',
+      target_id: id,
+      is_new: false,
+      type: 'blog',
+      before: { values: { title: 'twice' } },
+      after: { values: { title: 'Applied once' } },
+      migration: null,
+    })
+    .execute()
+  const apply = () => admin(app, 'POST', `/chats/${chat}/proposals/apply`, { ids: [proposal] })
+  const results = await Promise.all([apply(), apply()])
+  expect(results.map(({ body }) => body.data[0].status).sort()).toEqual([200, 409])
+  expect(await versionsOf(id)).toHaveLength(2)
 })

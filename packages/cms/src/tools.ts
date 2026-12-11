@@ -1,4 +1,5 @@
-import type { Storage, VersionOptions } from '.'
+import type { VersionOptions } from '.'
+import type { Cms } from './client'
 import type { ContentMigrationFile } from './content'
 import {
   baseInputSchemaFields,
@@ -9,7 +10,7 @@ import {
   validateServerValues,
 } from './core'
 import { Database, isUuid, uuidv7 } from './db'
-import { findEntry, listVersions, merge, readVersion } from './entries'
+import { merge } from './entries'
 import {
   collapseUses,
   expandFields,
@@ -20,65 +21,50 @@ import {
   sharedOptions,
   someField,
 } from './fields'
-import { checkForm, opening, saveForm, toForm } from './forms'
-import { type SiteHooks, Write } from './hooks'
-import { detailsOf, findMedia, imageOf, toAdminMedia } from './media'
+import { checkForm } from './forms'
+import { linesOf } from './hooks'
+import { detailsOf, imageFrom } from './media'
 import { EntryChange, MediaChange, changedEntry, messagesOf, proposals, sameForm, unchanged } from './proposals'
-import {
-  EntryRow,
-  StatusRow,
-  listEntries,
-  listMedia,
-  mentions,
-  operators,
-  parseMediaQuery,
-  parseQuery,
-  searchEntries,
-  toAdminEntry,
-  withStatus,
-} from './query'
+import { operators } from './query'
 import { cmsInputs, formsOf, serverInputs } from './relations'
+import { maxReplaced, replaceText } from './replace'
 import { mediaSchema } from './schemas'
 import { TypeSaver, createId, migrationFor, typeFrom } from './typeEditor'
 import type { ContentType, SharedGroup } from './types'
-import { type Tree, mapText } from '@sorlo/field-lexical/validation'
-import type { FieldSchema, Input } from '@sorlo/forms'
-import { DriveManager } from 'flydrive'
+import type { FieldSchema, Input, ValidationReport } from '@sorlo/forms'
+import { type EditedEntry, SorloError } from '@sorlo/sdk'
 import { HTTPException } from 'hono/http-exception'
-import { Kysely, SqlBool, sql } from 'kysely'
+import { Kysely } from 'kysely'
 import { randomBytes } from 'node:crypto'
 import { STATUS_CODES } from 'node:http'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 
-// The CMS's tools for AI, defined once: the MCP server at /mcp offers them, and the admin's assistant uses the same ones
-//. Each runs as a person, through the queries and checks the admin API uses, replies with the
-// admin API's shapes, and keeps its reply under a cap so a client's context doesn't fill up. The write tools save
-// drafts and closed forms, and never publish, unpublish, archive or delete: in the assistant they propose each change
-// for the person to apply, and over MCP they save it at once, for a token with Save drafts. Only the tools that
+// The CMS's tools for AI, defined once: the MCP server at /mcp offers them, and the admin's assistant uses the same ones.
+// Each reads through the SDK, in this process, as the token or the person signed in, and keeps its reply under a cap so
+// a client's context doesn't fill up. The write tools save drafts and closed forms, and never publish, unpublish,
+// archive or delete: in the assistant they propose each change for the person to apply, checked in this process
+// without writing, and over MCP they save it at once through the SDK, for a token with Save drafts. Only the tools that
 // publish go live, for a token with Publish changes, and nothing unpublishes, archives or deletes.
 
 // The site and the person a tool runs for
 export interface ToolContext {
+  // The CMS's API through the SDK, as the token or the person signed in, which every read and MCP's writes go through
+  cms: Cms
+  // What the assistant's proposals are checked against, in this process, since they write nothing
   db: Kysely<Database>
   types: Map<string, ContentType>
   // The site's content migrations, which bring old versions' values up to date
   migrations: () => Promise<Record<string, ContentMigrationFile>>
   // Who the tools act as: a personal token's maker, or whoever is signed in
   user: { id: string; email: string; name: string }
-  // The CMS's address as its client sees it, for files' URLs
-  origin: string
   // How many versions each entry keeps, as for the editor's saves
   versions?: VersionOptions
-  // The media library's disks, for showing its images to a model
-  storage?: Storage
   // Where the write tools' changes go: proposed in the assistant's chat, from one of its replies' tool calls, or saved
   // through a token with Save drafts, which with publish also has Publish changes. Without it, they're refused.
   writes?: { chat: string; call: string } | { token: string; publish?: boolean }
   // The type editor's saves, where content types can change, as in sorlo dev
   editor?: TypeSaver
-  // The site's hooks, which saves and publishes through a token run
-  hooks?: SiteHooks
 }
 
 export interface Tool<Input extends z.ZodObject = z.ZodObject> {
@@ -142,9 +128,22 @@ const refused = (message: string) => new HTTPException(400, { message })
 const isObject = (value: unknown): value is Record<string, any> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
-// Gives a 404 from the admin API's functions a message the model can act on
-const missing = (message: string) => (error: unknown) => {
-  throw error instanceof HTTPException && error.status === 404 ? refused(message) : error
+const checksFailed = (report: unknown, prefix = '') =>
+  refused(`It doesn't pass its checks:\n${messagesOf(report as ValidationReport, prefix)}`)
+
+// Gives the SDK's refusals a message the model can act on: a 404 the one given, and a failed check its messages
+const refusal =
+  (missing?: string, prefix = '') =>
+  (error: unknown): never => {
+    if (error instanceof SorloError && error.status === 404 && missing) throw refused(missing)
+    if (error instanceof SorloError && error.report) throw checksFailed(error.report, prefix)
+    throw error
+  }
+
+// What a lookup found, or nothing for a 404
+const orNone = (error: unknown) => {
+  if (error instanceof SorloError && error.status === 404) return undefined
+  throw error
 }
 
 const typeNamed = (types: Map<string, ContentType>, name: string) => {
@@ -189,14 +188,6 @@ const fields = (purpose: string) =>
   z.array(z.string()).min(1).optional().describe(`Only these top-level fields of its values, by name, ${purpose}.`)
 const entryId = z.string().describe("The entry's id.")
 
-// The list API's query string, so the tools' filters and sorts are checked as the admin's are
-const listParams = (input: { where?: unknown; order?: unknown; page: number; perPage: number }) => ({
-  ...(input.where !== undefined && { where: JSON.stringify(input.where) }),
-  ...(input.order !== undefined && { order: JSON.stringify(input.order) }),
-  page: String(input.page),
-  perPage: String(input.perPage),
-})
-
 const tool = <Input extends z.ZodObject>(tool: Tool<Input>) => tool
 
 // Where a write tool's change goes, or a refusal for a token that only reads
@@ -233,14 +224,27 @@ function draftable(types: Map<string, ContentType>, name: string, writes: ToolCo
   return type
 }
 
-// An entry as the write tools find it: one that isn't archived, of a type with drafts
-async function editable({ db, types, writes }: ToolContext, id: string) {
-  const found = await findEntry(db, types, id).catch(
-    missing(`There's no entry with the id ${id}. An entry proposed in the chat has no id until the person applies it.`),
+// An entry's draft, as it's stored, or a refusal naming the id
+const draftOf = (context: ToolContext, id: string, missing = `There's no entry with the id ${id}.`) =>
+  context.cms.entry(id).get({ drafts: true, stored: true }).catch(refusal(missing))
+
+// What the proposals' checks read of an entry
+const rowOf = (entry: EditedEntry) => ({
+  id: entry.id,
+  values: entry.values as Record<string, any>,
+  parent_id: entry.parentId,
+})
+type Read = ReturnType<typeof rowOf>
+
+// An entry as the write tools find it: one that isn't archived, of a type the write tools change
+async function editable(context: ToolContext, id: string) {
+  const entry = await draftOf(
+    context,
+    id,
+    `There's no entry with the id ${id}. An entry proposed in the chat has no id until the person applies it.`,
   )
-  if (found.row.archived_at) throw refused("It's archived. A person can restore it in the admin, to change it.")
-  draftable(types, found.type.name, writes)
-  return found
+  if (entry.archivedAt) throw refused("It's archived. A person can restore it in the admin, to change it.")
+  return { entry, row: rowOf(entry), type: draftable(context.types, entry.type, context.writes) }
 }
 
 // An entry's title, or its type's label for a singleton
@@ -254,30 +258,35 @@ const proposed =
   'Proposed. Nothing is saved until the person applies it as a draft, or applies and publishes it, which only a ' +
   'person does. The system message after their next message says what they did.'
 
-// Checks a change to an entry, or a new one, as its save would, as the person or the token's maker. In the assistant
-// it's then proposed in the chat, and through a token it's saved as a draft, linked to the token. Either way it says
-// what a publish would still need, since a draft can be unfinished.
-async function commitEntry(
+// What a publish would still need of a draft's values, since a draft can be unfinished
+async function unfinishedOf(
   context: ToolContext,
+  type: ContentType,
+  values: Record<string, any>,
+  pendingForms: Array<string> = [],
+) {
+  const full = await validateServerValues(type.fields, values, serverInputs(context.db, context.types, pendingForms))
+  return full.isValid ? undefined : `A publish would still need:\n${messagesOf(full, 'values.')}`
+}
+
+// Checks a change to an entry, or a new one, as its save would, as the person, writing nothing, then proposes it in the
+// chat, saying what a publish would still need
+async function proposeEntry(
+  context: ToolContext,
+  chat: { chat: string; call: string },
   {
     type,
     row,
     id,
     after,
     before,
-  }: { type: ContentType; row?: EntryRow; id: string; after: EntryChange; before?: EntryChange },
+  }: { type: ContentType; row?: Read; id: string; after: EntryChange; before?: EntryChange },
 ) {
-  const writes = writing(context)
   const changes = proposals(context.db, context.types, context.migrations, context.versions)
   const applied = await changes.saver.migrated()
-  const chat = 'chat' in writes ? writes : undefined
-  const pendingForms = chat ? await changes.pendingForms(chat.chat) : []
+  const pendingForms = await changes.pendingForms(chat.chat)
   // A type without drafts publishes every save, so its proposals are checked as a publish
   const live = type.drafts === false
-  // Through a token, the entry as this save left it, read in its transaction, so a save that lands after it never shows
-  // in the reply, nor its version, which publish_entries would then put live
-  let entry: ReturnType<typeof toAdminEntry> | undefined
-  const write = mcpWrite(context)
   const saved = await changes.saver.saveEntry(
     type,
     context.user.id,
@@ -290,33 +299,14 @@ async function commitEntry(
       return changedEntry(after, current)
     },
     row?.id,
-    {
-      newId: row ? undefined : id,
-      pendingForms,
-      dryRun: !!chat,
-      write,
-      via: 'token' in writes ? writes : undefined,
-      during: async (trx) => {
-        if (!chat)
-          entry = toAdminEntry(await withStatus(trx).selectAll().where('id', '=', id).executeTakeFirstOrThrow())
-      },
-    },
+    { newId: row ? undefined : id, pendingForms, dryRun: true },
   )
-  if (saved.report) throw refused(`It doesn't pass its checks:\n${messagesOf(saved.report, 'values.')}`)
+  if (saved.report) throw checksFailed(saved.report, 'values.')
 
-  // What was saved through a token, after the site's hooks, or what a proposal would save
-  const values = entry?.values ?? pickValues(type.fields, changedEntry(after, row).values, cmsInputs)
-  const full = live
-    ? undefined
-    : await validateServerValues(type.fields, values, serverInputs(context.db, context.types, pendingForms))
+  const values = pickValues(type.fields, changedEntry(after, row as any).values, cmsInputs)
   const unfinished = live
     ? `${type.label} has no drafts, so the person can only apply and publish it.`
-    : full!.isValid
-      ? undefined
-      : `A publish would still need:\n${messagesOf(full!, 'values.')}`
-  const title = titleOf(type, values)
-  if (!chat) return { id, title, unfinished, entry: entry!, warned: warnedOf(write) }
-
+    : await unfinishedOf(context, type, values, pendingForms)
   const proposal = await changes.propose(chat.chat, chat.call, {
     kind: 'entry',
     target_id: id,
@@ -326,99 +316,42 @@ async function commitEntry(
     after,
     migration: applied.at(-1) ?? null,
   })
-  return { id, title, unfinished, proposal }
+  return { id, title: titleOf(type, values), unfinished, proposal }
 }
 
 const notes = (...notes: Array<string | undefined>) => notes.filter(Boolean).join('\n\n')
 
-// A write through an MCP token, for the site's hooks
-const mcpWrite = (context: ToolContext) =>
-  new Write(context.hooks, { user: context.user, source: 'mcp', origin: context.origin })
-
 // What a reply tells the model of the warnings the site's hooks added to a save
-const warnedOf = (write: Write) =>
-  write.warned.length
-    ? `The site's hooks warned:\n${write.warned.map(([path, message]) => `values.${path}: ${message}`).join('\n')}`
+const warnedOf = (warnings?: { fields: Record<string, any> }) =>
+  warnings
+    ? `The site's hooks warned:\n${linesOf(warnings)
+        .map((line) => `values.${line}`)
+        .join('\n')}`
     : undefined
 
-// What a reply says of a saved or proposed entry
-const committed = (
-  { id, title, unfinished, entry, proposal, warned }: Awaited<ReturnType<typeof commitEntry>>,
-  writes: ToolContext['writes'],
-) =>
-  proposal
-    ? { data: { proposal, id, title }, note: notes(proposed, unfinished) }
-    : {
-        data: entry,
-        note: notes(
-          publishes(writes)
-            ? `Saved as a draft, version ${entry!.version}. publish_entries publishes it, if the person asks.`
-            : 'Saved as a draft. Only a person publishes it, in the admin.',
-          unfinished,
-          warned,
-        ),
-      }
-
-// A copy of values with find replaced by replace in the text of every text, long text, Markdown and rich text field,
-// at any depth, which counts each replacement, and keeps the other capitals it was found in, such as Private preview for
-// private preview. Slugs, links, choices and the rest are left alone.
-function replacer(find: string, replace: string) {
-  const anyCase = new RegExp(find.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi')
-  const result = { count: 0, others: new Set<string>(), field }
-  function text(value: string) {
-    for (const found of value.match(anyCase) ?? []) if (found !== find) result.others.add(found)
-    // Text that already reads as the replacement is left as it is, so replacing Acme with Acme Corp again can't make
-    // Acme Corp Corp
-    const kept = replace.includes(find) ? value.split(replace) : [value]
-    const replaced = kept.map((part) => {
-      const parts = part.split(find)
-      result.count += parts.length - 1
-      return parts.join(replace)
-    })
-    return replaced.join(replace)
+// What a reply says of a draft a token saved, as the site's hooks left it, with what a publish would still need
+async function savedDraft(
+  context: ToolContext,
+  type: ContentType,
+  { data: entry, warnings }: { data: EditedEntry; warnings?: { fields: Record<string, any> } },
+) {
+  return {
+    data: entry,
+    note: notes(
+      publishes(context.writes)
+        ? `Saved as a draft, version ${entry.version}. publish_entries publishes it, if the person asks.`
+        : 'Saved as a draft. Only a person publishes it, in the admin.',
+      await unfinishedOf(context, type, entry.values),
+      warnedOf(warnings),
+    ),
   }
-  function fields(schemas: Array<FieldSchema>, values: unknown) {
-    if (!isObject(values)) return values
-    const copy = { ...values }
-    for (const schema of schemas)
-      if (Object.hasOwn(values, schema.name)) copy[schema.name] = field(schema, values[schema.name])
-    return copy
-  }
-  function field(schema: FieldSchema, value: unknown): unknown {
-    const inside = schema.options?.fields ?? []
-    if (schema.type === 'text' || schema.type === 'textarea' || schema.type === 'markdown') {
-      return typeof value === 'string' ? text(value) : value
-    }
-    // Rich text's text nodes, and its blocks' fields
-    if (schema.type === 'lexical') {
-      const layouts: Array<{ name: string; fields?: Array<FieldSchema> }> = schema.options?.layouts ?? []
-      // A value that isn't a tree comes back as it was
-      const replaced = mapText(value, text) as Tree
-      if (replaced === value) return value
-      const children = replaced.root.children.map((node) => {
-        const block = node.type === 'block' ? (node.block as Record<string, unknown>) : undefined
-        const fieldsOf = layouts.find((layout) => layout.name === block?._layout)?.fields
-        return block && fieldsOf ? { ...node, block: fields(fieldsOf, block) } : node
-      })
-      return { ...replaced, root: { ...replaced.root, children } }
-    }
-    if (schema.type === 'group') return fields(inside, value)
-    if (!Array.isArray(value)) return value
-    if (schema.type === 'repeater') return value.map((item) => fields(inside, item))
-    if (schema.type === 'matrix') {
-      return value.map((row) => (Array.isArray(row) ? row.map((cell) => fields(inside, cell)) : row))
-    }
-    if (schema.type === 'flexible') {
-      const layouts: Array<{ name: string; fields?: Array<FieldSchema> }> = schema.options?.layouts ?? []
-      return value.map((block) => fields(layouts.find((layout) => layout.name === block?._layout)?.fields ?? [], block))
-    }
-    return value
-  }
-  return result
 }
 
-// The most entries one replace_text call changes
-const maxReplaced = 100
+// What a reply says of a proposed entry
+const proposedEntry = ({ id, title, unfinished, proposal }: Awaited<ReturnType<typeof proposeEntry>>) => ({
+  data: { proposal, id, title },
+  note: notes(proposed, unfinished),
+})
 
 const formFields = z
   .array(z.record(z.string(), z.unknown()))
@@ -447,28 +380,6 @@ const withIds = (fields: unknown) => {
     (field) => (field.id ? field : { ...field, id: id('fld') }),
     (layout) => (layout.id ? layout : { ...layout, id: id('lay') }),
   )
-}
-
-// Refuses a publish through a token unless the entry is as the model read it, at the version it gave, and no person
-// took it off the site since a person last published it, by unpublishing or archiving it or a page above it, which a
-// token can't, and only a person overrules a person. It runs on the entry as its save locked it, so an Unpublish
-// under way finishes first.
-async function asRead(trx: Kysely<Database>, entry: EntryRow, version: number | null) {
-  const { newest } = await trx
-    .selectFrom('entry_versions')
-    .select((eb) => eb.fn.max('number').as('newest'))
-    .where('entry_id', '=', entry.id)
-    .executeTakeFirstOrThrow()
-  if ((newest ?? null) !== version) {
-    throw refused(
-      `Its newest version is ${newest ?? 'none yet'}, not ${version ?? 'none'}. Read it again, since it may have changed.`,
-    )
-  }
-  if (entry.taken_down_at) {
-    throw refused(
-      'It was taken off the site after it was last published. Only a person publishes it again, in the admin.',
-    )
-  }
 }
 
 const formNote =
@@ -776,7 +687,7 @@ const typeName = z
   .string()
   .describe(
     'A letter, then letters, digits or underscores, such as jobs. It names its file, schema/types/<name>.json, and ' +
-      "its API routes, as in /v1/entries/jobs, and the site's code calls it by it.",
+      "its API routes, as in /v1/types/jobs/entries, and the site's code calls it by it.",
   )
 const typeFields = z
   .array(z.record(z.string(), z.unknown()))
@@ -852,14 +763,13 @@ export const tools = [
       archived: z.boolean().default(false).describe("true lists the type's archive in place of its entries."),
       fields: fields('such as the title alone for a lighter list'),
     }),
-    run: async ({ db, types }, input) => {
+    run: async ({ cms, types }, input) => {
       const type = typeNamed(types, input.type)
       const pick = picker(type, input.fields)
-      const query = parseQuery(type, listParams(input))
-      const from = withStatus(db).where('archived_at', input.archived ? 'is not' : 'is', null)
-      const { data, pagination } = await listEntries<StatusRow>(from, type, query)
-      const entries = data.map(toAdminEntry)
-      return { data: entries.map((entry) => ({ ...entry, values: pick(entry.values) })), pagination }
+      const query = cms.entries(type.name).drafts().stored().query({ where: input.where, order: input.order })
+      if (input.archived) query.archived()
+      const { data, pagination } = await query.paginate(input.perPage, input.page)
+      return { data: data.map((entry) => ({ ...entry, values: pick(entry.values) })), pagination }
     },
     instead: () => "Ask again with a smaller perPage, or with fields for fewer of each entry's fields.",
   }),
@@ -877,14 +787,10 @@ export const tools = [
       page,
       perPage: perPage('Entries'),
     }),
-    run: async ({ db, types }, input) => {
-      // Entries of types that have since been removed are left out, as the admin can't show them
-      const names = (input.types ?? [...types.keys()]).map((name) => typeNamed(types, name).name)
-      const from = withStatus(db)
-        .where('archived_at', 'is', null)
-        .where(sql<SqlBool>`${sql.ref('type')} = any(${names})`)
-      const { data, pagination } = await searchEntries<StatusRow>(from, input.query, input.page, input.perPage)
-      return { data: data.map(toAdminEntry), pagination }
+    run: async ({ cms, types }, input) => {
+      for (const name of input.types ?? []) typeNamed(types, name)
+      const { page, perPage } = input
+      return cms.search(input.query, { types: input.types, page, perPage, drafts: true, stored: true })
     },
     instead: () => 'Ask again with a smaller perPage.',
   }),
@@ -897,10 +803,9 @@ export const tools = [
       "siblings, with publishedVersion, the number of the version that's live. Use it to read an entry closely, " +
       `such as to review it for typos. ${asData}`,
     input: z.object({ id: entryId, fields: fields('to read a large entry a part at a time') }),
-    run: async ({ db, types }, { id, fields }) => {
-      const { row, type } = await findEntry(db, types, id).catch(missing(`There's no entry with the id ${id}.`))
-      const entry = toAdminEntry(row)
-      return { data: { ...entry, values: picker(type, fields)(entry.values) } }
+    run: async (context, { id, fields }) => {
+      const entry = await draftOf(context, id)
+      return { data: { ...entry, values: picker(typeNamed(context.types, entry.type), fields)(entry.values) } }
     },
     instead: () => 'Ask again with fields, naming fewer of its fields at a time.',
   }),
@@ -912,10 +817,12 @@ export const tools = [
       'it and when, its name if someone named it, and when it last went live and who published it then. Use it to ' +
       `find out what changed when, and who changed it, then read versions with get_version. ${asData}`,
     input: z.object({ id: entryId }),
-    run: async ({ db, types }, { id }) => {
-      const { row } = await findEntry(db, types, id).catch(missing(`There's no entry with the id ${id}.`))
-      return { data: await listVersions(db, row.id) }
-    },
+    run: async ({ cms }, { id }) => ({
+      data: await cms
+        .entry(id)
+        .versions.list()
+        .catch(refusal(`There's no entry with the id ${id}.`)),
+    }),
     instead: () => 'The newest come first, and get_version reads any version by its number.',
   }),
 
@@ -930,12 +837,12 @@ export const tools = [
       number: z.number().int().min(1).max(999_999_999).describe("The version's number, from list_versions."),
       fields: fields('to read a large version a part at a time'),
     }),
-    run: async ({ db, types, migrations }, { id, number, fields }) => {
-      const { row, type } = await findEntry(db, types, id).catch(missing(`There's no entry with the id ${id}.`))
-      const pick = picker(type, fields)
-      const version = await readVersion(db, migrations, row, number).catch(
-        missing(`This entry has no version ${number}.`),
-      )
+    run: async (context, { id, number, fields }) => {
+      const pick = picker(typeNamed(context.types, (await draftOf(context, id)).type), fields)
+      const version = await context.cms
+        .entry(id)
+        .versions.get(number)
+        .catch(refusal(`This entry has no version ${number}.`))
       return { data: { ...version, values: pick(version.values) } }
     },
     instead: () => 'Ask again with fields, naming fewer of its fields at a time.',
@@ -950,14 +857,17 @@ export const tools = [
     input: z.object({
       names: z.array(z.string()).min(1).optional().describe('Only these forms, by name. Every form if left out.'),
     }),
-    run: async ({ db }, { names }) => {
-      const rows = await db.selectFrom('forms').selectAll().orderBy('label').execute()
-      const unknown = names?.filter((name) => !rows.some((row) => row.name === name)) ?? []
+    run: async ({ cms }, { names }) => {
+      const forms = await cms.forms.list()
+      const unknown = names?.filter((name) => !forms.some((form) => form.name === name)) ?? []
       if (unknown.length) {
-        const all = rows.map((row) => row.name).join(', ')
+        const all = forms.map((form) => form.name).join(', ')
         throw refused(`There's no form named ${unknown.join(' or ')}.${all ? ` The forms are ${all}.` : ''}`)
       }
-      return { data: rows.filter((row) => !names || names.includes(row.name)).map(toForm) }
+      // Without the HTML for pasting each into a page, which a model has no use for
+      return {
+        data: forms.filter((form) => !names || names.includes(form.name)).map(({ embed, ...form }) => form),
+      }
     },
     instead: (left) => `Ask again with names for the rest: ${left.map((form) => form.name).join(', ')}.`,
   }),
@@ -990,10 +900,7 @@ export const tools = [
       page,
       perPage: perPage('Files'),
     }),
-    run: async ({ db, origin }, input) => {
-      const { data, pagination } = await listMedia(db, parseMediaQuery(listParams(input)))
-      return { data: data.map((row) => toAdminMedia(row, origin)), pagination }
-    },
+    run: async ({ cms }, input) => cms.media.list(input),
     instead: () => 'Ask again with a smaller perPage.',
   }),
 
@@ -1004,8 +911,8 @@ export const tools = [
       'size in bytes, width and height for images, alt text, caption and URL. To find the entries that use it, ' +
       `search_entries for its id. ${asData}`,
     input: z.object({ id: z.string().describe("The file's id.") }),
-    run: async ({ db, origin }, { id }) => ({
-      data: toAdminMedia(await findMedia(db, id).catch(missing(`There's no file with the id ${id}.`)), origin),
+    run: async ({ cms }, { id }) => ({
+      data: await cms.media.get(id).catch(refusal(`There's no file with the id ${id}.`)),
     }),
   }),
 
@@ -1017,21 +924,21 @@ export const tools = [
       "replies each file's id, name, alt text and caption, then the images in the same order. Video, audio and " +
       `documents aren't shown. ${asData}`,
     input: z.object({ ids: z.array(z.string()).min(1).max(10).describe("The files' ids, from list_media.") }),
-    run: async ({ db, storage }, { ids }) => {
-      if (!storage) throw refused('This site has no media library.')
-      const drive = new DriveManager(storage)
+    run: async ({ cms }, { ids }) => {
       const shown: Array<{ file: Record<string, unknown>; image: { data: string; mimeType: string } }> = []
       const left: Array<{ id: string; name?: string; reason: string }> = []
       for (const id of new Set(ids)) {
-        const row = isUuid(id)
-          ? await db.selectFrom('media').selectAll().where('id', '=', id).executeTakeFirst()
-          : undefined
-        if (!row) left.push({ id, reason: "There's no file with this id." })
-        else if (!row.mime.startsWith('image/')) left.push({ id, name: row.name, reason: "It isn't an image." })
+        const file = await cms.media.get(id).catch(orNone)
+        if (!file) left.push({ id, reason: "There's no file with this id." })
+        else if (!file.mime.startsWith('image/')) left.push({ id, name: file.name, reason: "It isn't an image." })
         else {
-          const image = await imageOf(drive, row)
-          if (!image) left.push({ id, name: row.name, reason: "Its image couldn't be read." })
-          else shown.push({ file: { id: row.id, name: row.name, alt: row.alt, caption: row.caption }, image })
+          const bytes = await cms.media
+            .file(file.id)
+            .then((blob) => blob.arrayBuffer())
+            .catch(orNone)
+          const image = bytes && (await imageFrom(Buffer.from(bytes), file.mime))
+          if (!image) left.push({ id, name: file.name, reason: "Its image couldn't be read." })
+          else shown.push({ file: { id: file.id, name: file.name, alt: file.alt, caption: file.caption }, image })
         }
       }
       return {
@@ -1074,8 +981,17 @@ export const tools = [
       if (parentId && type.structure !== 'hierarchical') throw refused(`${type.label} has no parents, only pages do.`)
       picker(type, Object.keys(values))
       const picked = pickValues(type.fields, values, cmsInputs)
+      const writes = writing(context)
+      // As sent, which the API picks and checks, since JSON can't carry what picking makes of some, such as NaN
+      if ('token' in writes) {
+        const saved = await context.cms
+          .entries(type.name)
+          .create({ values, parentId: parentId ?? null })
+          .catch(refusal(undefined, 'values.'))
+        return savedDraft(context, type, saved)
+      }
       const after = { values: picked, parentId: parentId ?? null, ...(proposed && { typeId: proposed.id }) }
-      return committed(await commitEntry(context, { type, id: uuidv7(), after }), context.writes)
+      return proposedEntry(await proposeEntry(context, writes, { type, id: uuidv7(), after }))
     },
     changes: { destructive: false, idempotent: false },
   }),
@@ -1103,7 +1019,8 @@ export const tools = [
         .describe('For a page, the id of the page to move it under, or null for the top level. Left out, it stays.'),
     }),
     run: async (context, { id, values = {}, parentId }) => {
-      const { row, type } = await editable(context, id)
+      const writes = writing(context)
+      const { entry, row, type } = await editable(context, id)
       picker(type, Object.keys(values))
       // As stored and as it'd be saved, so a value sent as it already is changes nothing
       const now = pickValues(type.fields, row.values, cmsInputs)
@@ -1112,10 +1029,20 @@ export const tools = [
       const moves = type.structure === 'hierarchical' && parentId !== undefined && parentId !== row.parent_id
       if (!names.length && !moves) throw refused('Nothing to change: the entry already holds these values.')
 
+      // As of the version it was read at, so a save that landed since is never overwritten
+      if ('token' in writes) {
+        const saving = {
+          values: merge(type.fields, row.values, values),
+          parentId: moves ? parentId : row.parent_id,
+          version: entry.version,
+        }
+        const saved = await context.cms.entry(row.id).save(saving).catch(refusal(undefined, 'values.'))
+        return savedDraft(context, type, saved)
+      }
       const pick = (from: Record<string, any>) => Object.fromEntries(names.map((name) => [name, from[name]]))
       const after = { values: pick(next), ...(moves && { parentId }) }
       const before = { values: pick(row.values), ...(moves && { parentId: row.parent_id }) }
-      return committed(await commitEntry(context, { type, row, id: row.id, after, before }), context.writes)
+      return proposedEntry(await proposeEntry(context, writes, { type, row, id: row.id, after, before }))
     },
     changes: { destructive: true, idempotent: true },
   }),
@@ -1155,123 +1082,84 @@ export const tools = [
         .describe('Where the last call stopped, as its note gives it, to go on with the entries after it.'),
     }),
     run: async (context, { find, replace, types: names, ids, after }) => {
+      const writes = writing(context)
+      const all = (names ?? [...context.types.keys()]).map((name) => typeNamed(context.types, name))
       if (find === replace) throw refused('Nothing to change: the text and its replacement are the same.')
       if (after !== undefined && !isUuid(after)) throw refused("after must be the id the last call's note gave.")
-      writing(context)
-      const all = (names ?? [...context.types.keys()]).map((name) => typeNamed(context.types, name))
-      // Over MCP, a type without drafts would go live, and in a chat the person applies and publishes it
-      const writable = (type: ContentType) => type.drafts !== false || 'chat' in context.writes!
-      const left = all.filter((type) => !writable(type)).map((type) => type.label)
-      let from = withStatus(context.db)
-        .where('archived_at', 'is', null)
-        .where(sql<SqlBool>`${sql.ref('type')} = any(${all.filter(writable).map((type) => type.name)})`)
-
-      // Each id given must be an entry it can change, or nothing changes
-      if (ids) {
-        const unique = [...new Set(ids)]
-        const rows = unique.some(isUuid)
-          ? await context.db
-              .selectFrom('entries')
-              .select(['id', 'type', 'archived_at'])
-              .where('id', 'in', unique.filter(isUuid))
-              .execute()
-          : []
-        const wrong = unique.flatMap((id) => {
-          const row = rows.find((row) => row.id === id)
-          const type = row && context.types.get(row.type)
-          if (!row || !type) return [`${id} isn't an entry`]
-          if (row.archived_at) return [`${id} is archived`]
-          if (!all.includes(type)) return [`${id} is an entry of the ${type.name} type, which isn't one of those named`]
-          if (!writable(type)) return [`${id} is an entry of the ${type.name} type, which has no drafts`]
-          return []
-        })
-        if (wrong.length) throw refused(`Nothing changed: ${wrong.join('; ')}. Call it again without them.`)
-        from = from.where('id', 'in', unique)
-      }
-
       const changed: Array<Record<string, unknown>> = []
       const failed: Array<{ id: string; title: string | null; message: string }> = []
-      const others = new Set<string>()
-      // In the order they were made, after where the last call stopped, so neither a save nor text that still mentions
-      // it once replaced can move an entry or bring it round again
-      const matching = from.where(mentions(find))
-      let last = after
-      while (changed.length < maxReplaced) {
-        const rows = (await matching
-          .selectAll()
-          .$if(last !== undefined, (qb) => qb.where('id', '>', last!))
-          .orderBy('id')
-          .limit(50)
-          .execute()) as Array<StatusRow>
-        for (const row of rows) {
-          if (changed.length >= maxReplaced) break
-          last = row.id
-          const type = context.types.get(row.type)!
-          const replacing = replacer(find, replace)
-          const after: EntryChange = { values: {} }
-          const before: EntryChange = { values: {} }
-          for (const field of type.fields) {
-            if (!Object.hasOwn(row.values, field.name)) continue
-            const count = replacing.count
-            const value = replacing.field(field, row.values[field.name])
-            if (replacing.count === count) continue
-            after.values[field.name] = value
-            before.values[field.name] = row.values[field.name]
-          }
-          for (const other of replacing.others) others.add(other)
-          if (!replacing.count) continue
-          try {
-            const done = await commitEntry(context, { type, row, id: row.id, after, before })
-            // Over MCP, with the version it saved, which publish_entries takes
-            changed.push({
-              ...(done.proposal && { proposal: done.proposal }),
-              id: row.id,
-              title: done.title,
-              replaced: replacing.count,
-              ...(done.entry && { version: done.entry.version }),
-            })
-          } catch (error) {
-            if (!(error instanceof HTTPException)) throw error
-            failed.push({ id: row.id, title: titleOf(type, row.values), message: error.message })
-          }
+      let done: { after: string | null; more: number; others: Array<string> }
+      let left: Array<string> = []
+      // Ids it can't change change nothing, which the model calls again without
+      const idsRefused = (error: unknown): never => {
+        const message = error instanceof Error ? error.message : ''
+        if ((error instanceof HTTPException || error instanceof SorloError) && message.startsWith('Nothing changed:')) {
+          throw refused(`${message} Call it again without them.`)
         }
-        if (rows.length < 50) break
+        throw error
       }
 
-      const more =
-        last === undefined
-          ? 0
-          : Number(
-              (
-                await matching
-                  .where('id', '>', last)
-                  .select((eb) => eb.fn.countAll<string>().as('count'))
-                  .executeTakeFirstOrThrow()
-              ).count,
-            )
-      const proposing = 'chat' in context.writes!
+      if ('token' in writes) {
+        // Over MCP, a type without drafts would go live, which the server leaves out
+        const reply = await context.cms.replace({ find, replace, types: names, ids, after }).catch(idsRefused)
+        for (const result of reply.data) {
+          if ('data' in result) {
+            changed.push({
+              id: result.id,
+              title: titleOf(typeNamed(context.types, result.data.type), result.data.values),
+              replaced: result.replaced,
+              version: result.data.version,
+            })
+          } else {
+            const message =
+              'report' in result ? messagesOf(result.report as ValidationReport, 'values.') : result.message
+            failed.push({ id: result.id, title: null, message })
+          }
+        }
+        done = reply
+        left = reply.left.map((name) => context.types.get(name)?.label ?? name)
+      } else {
+        // In a chat, the person applies and publishes a type without drafts
+        done = await replaceText(
+          context.db,
+          { find, replace, types: all, ids, after },
+          async ({ row, type, after, before, count }) => {
+            try {
+              const { proposal, title } = await proposeEntry(context, writes, { type, row, id: row.id, after, before })
+              changed.push({ proposal, id: row.id, title, replaced: count })
+              return true
+            } catch (error) {
+              if (!(error instanceof HTTPException)) throw error
+              failed.push({ id: row.id, title: titleOf(type, row.values), message: error.message })
+              return false
+            }
+          },
+        ).catch(idsRefused)
+      }
+
+      const proposing = 'chat' in writes
       return {
         data: changed,
         note: notes(
           changed.length
             ? proposing
               ? `${proposed} Each entry is its own proposal.`
-              : `Saved ${changed.length === 1 ? 'the draft' : `${changed.length} drafts`}. ${publishes(context.writes) ? 'publish_entries publishes them, with the versions here, if the person asks.' : 'Only a person publishes them, in the admin.'}`
+              : `Saved ${changed.length === 1 ? 'the draft' : `${changed.length} drafts`}. ${publishes(writes) ? 'publish_entries publishes them, with the versions here, if the person asks.' : 'Only a person publishes them, in the admin.'}`
             : `No entry's text holds “${find}” exactly as written${replace.includes(find) ? `, other than in “${replace}”` : ''}${ids ? ', of those given' : ''}.`,
           failed.length
             ? `Couldn't change these, since they don't pass their checks: ${JSON.stringify(failed)}`
             : undefined,
-          more > 0
-            ? `${more === 1 ? '1 more entry mentions' : `${more} more entries mention`} it. Call it again with after "${last}" for the rest.`
+          done.more > 0
+            ? `${done.more === 1 ? '1 more entry mentions' : `${done.more} more entries mention`} it. Call it again with after "${done.after}" for the rest.`
             : undefined,
-          others.size
-            ? `It's also written as ${[...others]
+          done.others.length
+            ? `It's also written as ${done.others
                 .slice(0, 5)
                 .map((other) => `“${other}”`)
                 .join(', ')}, which need calls of their own.`
             : undefined,
           left.length && !ids
-            ? `Left out ${left.join(', ')}, which have no drafts, so their saves go live at once.${publishes(context.writes) ? ' publish_entries changes their entries, with values.' : ''}`
+            ? `Left out ${left.join(', ')}, which have no drafts, so their saves go live at once.${publishes(writes) ? ' publish_entries changes their entries, with values.' : ''}`
             : undefined,
         ),
       }
@@ -1299,11 +1187,9 @@ export const tools = [
       await checkSentFields(input.fields)
       const checked = await checkForm(context.db, { ...input, fields: withIds(input.fields) })
       if (checked.report) throw refused(`It doesn't pass its checks:\n${messagesOf(checked.report)}`)
-      if ('token' in writes) {
-        const saved = await saveForm(context.db, context.user.id, checked.form, undefined, { open: false })
-        if (saved.report) throw refused(`It doesn't pass its checks:\n${messagesOf(saved.report)}`)
-        return { data: toForm(saved.row), note: formNote }
-      }
+      // A token's new form starts closed
+      if ('token' in writes)
+        return { data: await context.cms.forms.create(checked.form).catch(refusal()), note: formNote }
       const id = uuidv7()
       const changes = proposals(context.db, context.types, context.migrations, context.versions)
       const proposal = await changes.propose(writes.chat, writes.call, {
@@ -1333,21 +1219,13 @@ export const tools = [
     }),
     run: async (context, { id, ...sent }) => {
       const writes = writing(context)
-      const form = isUuid(id)
-        ? await context.db.selectFrom('forms').selectAll().where('id', '=', id).executeTakeFirst()
-        : undefined
+      const form = isUuid(id) ? await context.cms.form(id).get().catch(orNone) : undefined
       if (!form) {
         throw refused(
           `There's no form with the id ${id}. A form proposed in the chat is made when the person applies it.`,
         )
       }
       if (form.open) throw refused("It's taking submissions, so only a person can change it, on its page in the admin.")
-      if ('token' in writes && form.first_opened_at) {
-        throw refused(
-          'It has been open before, so a page may show it, and over MCP a change would show there at once. Only a ' +
-            "person can change it, on its page in the admin, or the admin's assistant can propose the change.",
-        )
-      }
       // Only the fields it sends, since a form saved in the admin had the field editor's checks there
       if (sent.fields) await checkSentFields(sent.fields)
       const before = { name: form.name, label: form.label, fields: form.fields }
@@ -1359,16 +1237,17 @@ export const tools = [
       if (checked.report) throw refused(`It doesn't pass its checks:\n${messagesOf(checked.report)}`)
       if (sameForm(form, checked.form)) throw refused('Nothing to change: the form already holds these.')
 
+      // A token changes only a form that has never been open, since a page may show one that has, which the API
+      // refuses
       if ('token' in writes) {
-        const saved = await saveForm(context.db, context.user.id, checked.form, form.id, {
-          guard: (current) => {
-            if (current.open || current.first_opened_at || !sameForm(current, before)) {
-              throw refused('It changed while this was being saved.')
-            }
-          },
+        const saved = await context.cms.forms.update(form.id, checked.form).catch((error) => {
+          if (!(error instanceof SorloError && error.status === 403)) return refusal()(error)
+          throw refused(
+            'It has been open before, so a page may show it, and over MCP a change would show there at once. Only a ' +
+              "person can change it, on its page in the admin, or the admin's assistant can propose the change.",
+          )
         })
-        if (saved.report) throw refused(`It doesn't pass its checks:\n${messagesOf(saved.report)}`)
-        return { data: toForm(saved.row), note: formNote }
+        return { data: saved, note: formNote }
       }
       const changes = proposals(context.db, context.types, context.migrations, context.versions)
       const proposal = await changes.propose(writes.chat, writes.call, {
@@ -1424,12 +1303,10 @@ export const tools = [
         .describe('The entries to publish, 1 to 100, each once, a page after its parent.'),
     }),
     run: async (context, { entries }) => {
-      const { token } = publisher(context)
+      publisher(context)
       if (new Set(entries.map(({ id }) => id.toLowerCase())).size < entries.length) {
         throw refused('Each entry can only be sent once.')
       }
-      const { saver } = proposals(context.db, context.types, context.migrations, context.versions)
-      const applied = await saver.migrated()
       const published: Array<{ id: string; title: string | null; version: number }> = []
       const failed: Array<{ id: string; title?: string | null; message: string }> = []
       // The forms each published entry shows, which refuse sign-ups while they're closed
@@ -1438,48 +1315,34 @@ export const tools = [
       for (const { id, version, values } of entries) {
         let title: string | null | undefined
         try {
-          const { row, type } = await findEntry(context.db, context.types, id).catch(
-            missing(`There's no entry with the id ${id}.`),
-          )
-          title = titleOf(type, row.values)
-          if (row.archived_at) throw refused("It's archived. A person can restore it in the admin, to publish it.")
+          const entry = await draftOf(context, id)
+          const type = typeNamed(context.types, entry.type)
+          title = titleOf(type, entry.values)
+          if (entry.archivedAt) throw refused("It's archived. A person can restore it in the admin, to publish it.")
           if (values) picker(type, Object.keys(values))
-          let live: Record<string, any> = row.values
-          const write = mcpWrite(context)
-          const saved = await saver.saveEntry(
-            type,
-            context.user.id,
-            applied,
-            true,
-            (current) => {
-              live = values ? merge(type.fields, current!.values, values) : current!.values
-              return { values: live, parentId: current!.parent_id }
-            },
-            row.id,
-            {
-              via: { token },
-              write,
-              before: (trx, locked) => asRead(trx, locked, version),
-              // What it saved, after the site's hooks, for its title and the forms it shows
-              during: async (trx) => {
-                live = (
-                  await trx.selectFrom('entries').select('values').where('id', '=', row.id).executeTakeFirstOrThrow()
-                ).values
-              },
-            },
-          )
-          if (saved.report) throw refused(`It doesn't pass its checks:\n${messagesOf(saved.report, 'values.')}`)
-          const warning = warnedOf(write)
+          // As of the version the model read, which the API refuses once someone has saved since, and as a token, it
+          // never publishes what a person took off the site
+          const { data: live, warnings } = await context.cms
+            .entry(entry.id)
+            .save({
+              values: values ? merge(type.fields, entry.values, values) : entry.values,
+              parentId: entry.parentId,
+              publish: true,
+              version,
+            })
+            .catch(refusal(undefined, 'values.'))
+          const warning = warnedOf(warnings)
           if (warning) warned.push(`${id}: ${warning}`)
-          title = titleOf(type, live)
-          published.push({ id: row.id, title, version: saved.version })
-          for (const form of formsOf(type, live)) shown.push({ entry: row.id, title, form })
+          title = titleOf(type, live.values)
+          published.push({ id: live.id, title, version: live.version! })
+          for (const form of formsOf(type, live.values)) shown.push({ entry: live.id, title, form })
         } catch (error) {
-          if (!(error instanceof HTTPException)) throw error
+          if (!(error instanceof HTTPException || error instanceof SorloError)) throw error
           failed.push({ id, ...(title !== undefined && { title }), message: error.message })
         }
       }
 
+      // Whether a person closed each, which the API doesn't say, read here
       const ids = [...new Set(shown.map(({ form }) => form))].filter(isUuid)
       const closed = ids.length
         ? await context.db
@@ -1528,25 +1391,12 @@ export const tools = [
     input: z.object({ id: z.string().describe("The form's id, from list_forms.") }),
     run: async (context, { id }) => {
       publisher(context)
-      const form = isUuid(id)
-        ? await context.db.selectFrom('forms').selectAll().where('id', '=', id).executeTakeFirst()
-        : undefined
+      const form = isUuid(id) ? await context.cms.form(id).get().catch(orNone) : undefined
       if (!form) throw refused(`There's no form with the id ${id}.`)
-      if (form.open) return { data: toForm(form), note: "It's open already." }
-      if (form.first_opened_at) {
-        throw refused('A person closed it, so only a person opens it again, on its page in the admin.')
-      }
-      // Only while it's still never been open, as a person may open it meanwhile
-      const opened = await context.db
-        .updateTable('forms')
-        .set(opening)
-        .where('id', '=', form.id)
-        .where('first_opened_at', 'is', null)
-        .returningAll()
-        .executeTakeFirst()
-      if (!opened) throw refused('It changed while this was being opened. Read it again with list_forms.')
+      if (form.open) return { data: form, note: "It's open already." }
+      // Only one that has never been open, as the API checks, even when a person opens it meanwhile
       return {
-        data: toForm(opened),
+        data: await context.cms.forms.open(form.id),
         note: 'It takes submissions now. Only a person closes it, on its page in the admin.',
       }
     },
@@ -1786,6 +1636,8 @@ export async function callTool(tool: Tool, context: ToolContext, input: unknown)
   } catch (thrown) {
     if (thrown instanceof z.ZodError) return error(z.prettifyError(thrown))
     if (thrown instanceof HTTPException) return error(thrown.message || STATUS_CODES[thrown.status]!)
+    // What the API refused, as it said why
+    if (thrown instanceof SorloError && thrown.status < 500) return error(thrown.message)
     console.error(thrown)
     return error('Server Error')
   }

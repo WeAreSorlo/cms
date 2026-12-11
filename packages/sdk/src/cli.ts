@@ -12,7 +12,7 @@ async function pull(check: boolean) {
     throw new Error("Set SORLO_URL to the CMS's address, and SORLO_TOKEN to a key from `sorlo make:api-key --types`.")
   }
 
-  const response = await fetch(`${url.replace(/\/+$/, '')}/types`, {
+  const response = await fetch(`${url.replace(/\/+$/, '')}/v1/types.ts`, {
     headers: { authorization: `Bearer ${token}` },
   }).catch((error) => {
     throw new Error(`Couldn't reach the CMS at ${url}: ${error.cause?.message ?? error.message}`)

@@ -114,12 +114,12 @@ const calls =
 // As the person with the cookie
 const admin = async (app: ReturnType<typeof createApp>, method: string, path: string, body?: unknown, as = cookie) => {
   const headers = { cookie: as, origin: 'http://localhost', 'content-type': 'application/json' }
-  const response = await app.request(`/api${path}`, { method, headers, body: JSON.stringify(body) })
+  const response = await app.request(`/v1${path}`, { method, headers, body: JSON.stringify(body) })
   return { status: response.status, body: response.status === 204 ? null : await response.json() }
 }
 
 const send = (app: ReturnType<typeof createApp>, chat: string, body: unknown, as = cookie) =>
-  app.request(`/api/chats/${chat}/messages`, {
+  app.request(`/v1/chats/${chat}/messages`, {
     method: 'POST',
     headers: { cookie: as, origin: 'http://localhost', 'content-type': 'application/json' },
     body: JSON.stringify(body),
@@ -478,7 +478,7 @@ test('a message is checked first', async () => {
 async function upload(app: ReturnType<typeof createApp>, bytes: Uint8Array | string, name: string) {
   const body = new FormData()
   body.append('file', new File([bytes as BlobPart], name))
-  const response = await app.request('/api/media', {
+  const response = await app.request('/v1/media', {
     method: 'POST',
     headers: { cookie, origin: 'http://localhost' },
     body,
@@ -648,7 +648,7 @@ test('a message the server turns away is stored nowhere and says why, so the adm
 test('a client that left before the reply began never has the model asked, and the stream ends at once', async () => {
   const { app, requests } = scripted(said('Never.'))
   const id = await newChat(app)
-  const response = await app.request(`/api/chats/${id}/messages`, {
+  const response = await app.request(`/v1/chats/${id}/messages`, {
     method: 'POST',
     headers: { cookie, origin: 'http://localhost', 'content-type': 'application/json' },
     body: JSON.stringify({ text: 'Gone already' }),
@@ -693,7 +693,7 @@ test('under Node, a client that leaves while its files are read stops the reply 
         host: '127.0.0.1',
         port,
         method: 'POST',
-        path: `/api/chats/${id}/messages`,
+        path: `/v1/chats/${id}/messages`,
         headers: {
           cookie,
           origin: `http://127.0.0.1:${port}`,

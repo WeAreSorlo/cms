@@ -70,7 +70,11 @@ export const toAdminEntry = (row: StatusRow) => ({
   archivedAt: row.archived_at,
   createdBy: row.created_by,
   updatedBy: row.updated_by,
-  status: !row.published_version ? 'draft' : row.version! > row.published_version ? 'changed' : 'published',
+  status: !row.published_version
+    ? ('draft' as const)
+    : row.version! > row.published_version
+      ? ('changed' as const)
+      : ('published' as const),
   // Its newest version's number, null before its first save, which a publish through a token gives back
   version: row.version,
   publishedVersion: row.published_version,
@@ -229,14 +233,18 @@ function parse(subject: Subject, params: Record<string, string>): Query {
     if (direction !== 'asc' && direction !== 'desc') throw badRequest(`Sort ${field} asc or desc.`)
   }
 
+  return { where, order, ...pageOf(params) }
+}
+
+// Which page a query string asks for, and how many a page
+export function pageOf(params: Record<string, string | undefined>) {
   const page = Number(params.page ?? 1)
   if (!Number.isInteger(page) || page < 1) throw badRequest('page must be a whole number from 1.')
   const perPage = Number(params.perPage ?? 15)
   if (!Number.isInteger(perPage) || perPage < 1 || perPage > 100) {
     throw badRequest('perPage must be a whole number from 1 to 100.')
   }
-
-  return { where, order, page, perPage }
+  return { page, perPage }
 }
 
 // A query for a type's entries, checking every field against the type

@@ -51,7 +51,7 @@ const after = createApp(db, new Map([...types, ['blog', renamed]]), { migrations
 
 const send = async (app: typeof before, method: string, path: string, body?: unknown, as = cookie) => {
   const headers: Record<string, string> = { cookie: as, origin: 'http://localhost', 'content-type': 'application/json' }
-  const response = await app.request(`/api${path}`, { method, headers, body: JSON.stringify(body) })
+  const response = await app.request(`/v1${path}`, { method, headers, body: JSON.stringify(body) })
   return { status: response.status, body: response.status === 204 ? null : await response.json() }
 }
 
@@ -64,7 +64,7 @@ test('restoring a version first runs the content migrations that ran after it wa
   expect(await markers()).toEqual([null])
 
   await migrate(db, contentMigrations(files))
-  const entry = (await send(after, 'GET', `/entries/${id}`)).body.data
+  const entry = (await send(after, 'GET', `/entries/${id}?status=draft&values=stored`)).body.data
   expect(entry.values).toMatchObject({ headline: 'Hello', slug: 'hello' })
   expect(entry.values).not.toHaveProperty('title')
 
@@ -347,7 +347,9 @@ test('each version records the last time it went live, and who published it then
 
   const [first] = await history()
   expect(first).toEqual({ number: 1, publishedAt: expect.any(String), publishedBy: ada })
-  expect(first.publishedAt).toBe((await send(fresh, 'GET', `/entries/${id}`)).body.data.publishedAt)
+  expect(first.publishedAt).toBe(
+    (await send(fresh, 'GET', `/entries/${id}?status=draft&values=stored`)).body.data.publishedAt,
+  )
 
   // Version 1 keeps its last publish once Bob publishes version 2
   await send(

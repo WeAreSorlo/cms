@@ -1,6 +1,6 @@
+import type { ApiEnv } from './access'
 import { type ContentMigrationFile, callsOf, checkEntries, contentMigrations } from './content'
 import type { Database } from './db'
-import type { AdminEnv } from './entries'
 import type { SiteHooks, Write } from './hooks'
 import { notesOf } from './makeMigration'
 import {
@@ -232,7 +232,7 @@ export function migrationRoutes(
     hooks?: SiteHooks
   },
 ) {
-  const app = new Hono<AdminEnv>()
+  const app = new Hono<ApiEnv>()
   const links: LinkSources = { dir: dir ?? '', types: async () => types, queued }
 
   // The CMS's own migrations as this server's code shipped them, loaded as it starts rather than whatever a git pull
@@ -349,7 +349,7 @@ export function migrationRoutes(
     return c.json({ data, waiting, run: shown })
   })
 
-  const dev: MiddlewareHandler<AdminEnv> = async (_c, next) => {
+  const dev: MiddlewareHandler<ApiEnv> = async (_c, next) => {
     if (!runnable) {
       throw new HTTPException(403, {
         message: 'Migrations run from the admin only in development, with sorlo dev. Run npx sorlo migrate.',

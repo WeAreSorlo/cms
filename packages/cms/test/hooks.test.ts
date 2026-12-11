@@ -6,12 +6,12 @@ import { type HookSettings, siteHooks } from '../src/hooks'
 import { loadMigrations, migrate, migrationsDir } from '../src/migrator'
 import { hashToken } from '../src/passwords'
 import { runMigrations } from '../src/runMigrations'
-import { hookRuntime } from '../src/sorlo'
 import { tools } from '../src/tools'
 import { exportContent, importContent } from '../src/transfer'
 import type { ContentType } from '../src/types'
 import { db, resetDb } from './database'
-import { contactFields, setUp, types } from './fixtures'
+import { contactFields, setUp, toolContext, types } from './fixtures'
+import { SorloError } from '@sorlo/sdk'
 import { FSDriver } from 'flydrive/drivers/fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -72,7 +72,7 @@ const appWith = (hooks: HookSettings) => createApp(db, all, { hooks, storage: st
 
 // The admin API, as the signed-in person
 const call = async (app: ReturnType<typeof createApp>, method: string, path: string, body?: unknown) => {
-  const response = await app.request(`/api${path}`, {
+  const response = await app.request(`/v1${path}`, {
     method,
     headers: { cookie, origin: 'http://localhost', 'content-type': 'application/json' },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -267,7 +267,7 @@ test('beforePublish refuses entries that mustn’t go live, merged into the publ
   const published = await call(app, 'PUT', `/entries/${template.id}`, { values: template.values, publish: true })
   expect(published.status).toBe(422)
   expect(published.body.fields.template.messages).toEqual(['Templates are only for duplicating.'])
-  expect((await call(app, 'GET', `/entries/${template.id}`)).body.data.status).toBe('draft')
+  expect((await call(app, 'GET', `/entries/${template.id}?status=draft&values=stored`)).body.data.status).toBe('draft')
 })
 
 test('archive, restore and unpublish hooks refuse with a 422 report, one bulk row at a time', async () => {
@@ -319,14 +319,13 @@ test('sorlo reads and writes as the person, through the same checks and hooks, s
         afterSave: async ({ entry, sorlo, context, user }) => {
           if (context.counting) return
           context.counting = true
-          const found = await sorlo.entries.get(entry!.id)
-          const { data } = await sorlo.entries.update(entry!.id, {
-            values: { minutes: (found!.values.minutes ?? 0) + 1 },
+          const found = await sorlo.entry(entry!.id).get({ drafts: true, stored: true })
+          const { data } = await sorlo.entry(entry!.id).save({
+            values: { ...found.values, minutes: ((found.values.minutes as number) ?? 0) + 1 },
           })
           calls.push(`updated by ${data.updatedBy === user!.id} to ${data.values.minutes}`)
-          const listed = await sorlo.entries.list('notes', {
-            where: [[{ field: 'values.title', op: '=', value: 'Hello' }]],
-          })
+          const where = [[{ field: 'values.title', op: '=', value: 'Hello' }]]
+          const listed = await sorlo.entries('notes').drafts().query({ where }).paginate()
           calls.push(`listed ${listed.data.length}`)
         },
       },
@@ -334,7 +333,9 @@ test('sorlo reads and writes as the person, through the same checks and hooks, s
   })
   const { body } = await create(app)
   expect(calls).toEqual(['save sent', 'save counted', 'updated by true to 1', 'listed 1'])
-  expect((await call(app, 'GET', `/entries/${body.data.id}`)).body.data.values.minutes).toBe(1)
+  expect((await call(app, 'GET', `/entries/${body.data.id}?status=draft&values=stored`)).body.data.values.minutes).toBe(
+    1,
+  )
 })
 
 test('sorlo stops writes nested past five deep, and a before hook writing its own entry', async () => {
@@ -343,7 +344,7 @@ test('sorlo stops writes nested past five deep, and a before hook writing its ow
       notes: {
         afterSave: async ({ entry, sorlo }) => {
           calls.push('loop')
-          await sorlo.entries.update(entry!.id, { values: { minutes: calls.length } })
+          await sorlo.entries('notes').update([{ id: entry!.id, values: { minutes: calls.length } }])
         },
       },
     },
@@ -356,7 +357,7 @@ test('sorlo stops writes nested past five deep, and a before hook writing its ow
     contentHooks: {
       notes: {
         beforeSave: async ({ entry, sorlo, values }) => {
-          if (entry) await sorlo.entries.update(entry.id, { values: { minutes: 3 } })
+          if (entry) await sorlo.entries('notes').update([{ id: entry.id, values: { minutes: 3 } }])
           return values
         },
       },
@@ -376,12 +377,12 @@ test('a before hook writes through the save’s own transaction, so a child page
           if (!entry || context.made) return
           context.made = true
           // The save holds its page, which a child's link to it needs
-          const { data } = await sorlo.entries.create('docs', {
+          const { data } = await sorlo.entries('docs').create({
             values: { title: 'Child', slug: 'child' },
             parentId: entry.id,
           })
           // It sees the child, which hasn't committed yet
-          calls.push(`made ${(await sorlo.entries.get(data.id))?.parentId === entry.id}`)
+          calls.push(`made ${(await sorlo.entry(data.id).get({ drafts: true })).parentId === entry.id}`)
         },
       },
     },
@@ -408,7 +409,7 @@ test('a write refused by a later hook takes back what earlier hooks wrote throug
             beforeSave: async ({ values, sorlo, context }) => {
               if (context.logged) return
               context.logged = true
-              await sorlo.entries.create('notes', { values: { title: `Log of ${values.title}`, summary: 'Log' } })
+              await sorlo.entries('notes').create({ values: { title: `Log of ${values.title}`, summary: 'Log' } })
             },
           },
         },
@@ -431,21 +432,19 @@ test('a write refused by a later hook takes back what earlier hooks wrote throug
 test('a content migration’s before hooks can read through sorlo, but not write', async () => {
   await create(appWith({}))
   const results: Array<string> = []
-  const hooks = hookRuntime(
-    {
-      contentHooks: {
-        notes: {
-          beforeSave: async ({ sorlo, entry }) => {
-            results.push(`read ${(await sorlo.entries.get(entry!.id))?.values.body}`)
-            await sorlo.entries
-              .update(entry!.id, { values: {} }, { skipPermissions: true })
-              .catch((error) => results.push(error.message))
-          },
+  const { hooks } = appWith({
+    contentHooks: {
+      notes: {
+        beforeSave: async ({ system, entry }) => {
+          results.push(`read ${(await system.entry(entry!.id).get({ drafts: true, stored: true })).values.body}`)
+          await system
+            .entries('notes')
+            .update([{ id: entry!.id, values: {} }])
+            .catch((error) => results.push(error.message))
         },
       },
     },
-    { db, types: all, migrations: async () => ({}) },
-  )
+  })
   const result = await runMigrations(db, {
     cms: {},
     content: {
@@ -481,24 +480,20 @@ test('MCP’s publish_entries replies with the title its hooks saved', async () 
   const settings: HookSettings = {
     contentHooks: { notes: { beforeSave: ({ values }) => ({ ...values, title: 'Worked out' }) } },
   }
-  const hooks = hookRuntime(settings, { db, types: all, migrations: async () => ({}) })
   const note = (await create(appWith({}))).body.data
   const publish = tools.find((tool) => tool.name === 'publish_entries')!
-  const context = {
-    db,
-    types: all,
-    migrations: async () => ({}),
-    user: { id: user.id, email: 'ada@example.com', name: 'Ada' },
-    origin: '',
-    writes: { token, publish: true },
-    hooks,
-  }
+  const context = toolContext(
+    appWith(settings),
+    { id: user.id, email: 'ada@example.com', name: 'Ada' },
+    { token, publish: true },
+    { types: all },
+  )
   const input = publish.input.parse({ entries: [{ id: note.id, version: note.version, values: { title: 'Sent' } }] })
   const reply = await publish.run(context, input)
   expect(reply.data).toEqual([{ id: note.id, title: 'Worked out', version: 2 }])
 })
 
-test('a write sorlo makes that fails its checks throws a ValidationError with its report', async () => {
+test('a write sorlo makes that fails its checks throws the SDK’s error with its report', async () => {
   let caught: unknown
   const app = appWith({
     contentHooks: {
@@ -507,7 +502,7 @@ test('a write sorlo makes that fails its checks throws a ValidationError with it
           if (context.done) return
           context.done = true
           try {
-            await sorlo.entries.create('notes', { values: { body: 'no title' }, publish: true })
+            await sorlo.entries('notes').create({ values: { body: 'no title' }, publish: true })
           } catch (error) {
             caught = error
           }
@@ -516,8 +511,8 @@ test('a write sorlo makes that fails its checks throws a ValidationError with it
     },
   })
   await create(app)
-  expect(caught).toBeInstanceOf(ValidationError)
-  expect((caught as ValidationError).report.fields.title.isValid).toBe(false)
+  expect(caught).toBeInstanceOf(SorloError)
+  expect((caught as SorloError).report!.fields.title.isValid).toBe(false)
 })
 
 test('media hooks run on uploads and on files’ details', async () => {
@@ -535,7 +530,7 @@ test('media hooks run on uploads and on files’ details', async () => {
   // A 1×1 transparent GIF
   const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64')
   body.append('file', new File([gif], 'dot.gif'))
-  const uploaded = await app.request('/api/media', {
+  const uploaded = await app.request('/v1/media', {
     method: 'POST',
     headers: { cookie, origin: 'http://localhost' },
     body,
@@ -568,7 +563,7 @@ test('form hooks run on submissions by form name and *, and on archiving them, b
   await call(app, 'POST', `/forms/${form.id}/open`)
   const submit = (values: Record<string, any>) =>
     app.request(
-      `/v1/forms/contact`,
+      `/v1/forms/contact/submissions`,
       { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(values) },
       { incoming: { socket: { remoteAddress: `203.0.113.${calls.length + 1}` } } },
     )
@@ -594,20 +589,17 @@ test('form hooks run on submissions by form name and *, and on archiving them, b
   expect(calls).toEqual(['saved false null api', 'archiving', 'restored'])
 })
 
-test('with no person behind a write, sorlo writes only with skipPermissions', async () => {
+test('with no person behind a write, sorlo only reads, and system writes', async () => {
   const results: Array<string> = []
   const app = appWith({
     formHooks: {
       contact: {
-        afterSave: async ({ sorlo, values }) => {
-          await sorlo.entries
-            .create('notes', { values: { title: values.name, summary: 'Lead' } })
+        afterSave: async ({ sorlo, system, values }) => {
+          await sorlo
+            .entries('notes')
+            .create({ values: { title: values.name, summary: 'Lead' } })
             .catch((error) => results.push(error.message))
-          const { data } = await sorlo.entries.create(
-            'notes',
-            { values: { title: values.name, summary: 'Lead' } },
-            { skipPermissions: true },
-          )
+          const { data } = await system.entries('notes').create({ values: { title: values.name, summary: 'Lead' } })
           results.push(`made ${data.createdBy}`)
         },
       },
@@ -617,7 +609,7 @@ test('with no person behind a write, sorlo writes only with skipPermissions', as
     .data
   await call(app, 'POST', `/forms/${form.id}/open`)
   await app.request(
-    '/v1/forms/contact',
+    '/v1/forms/contact/submissions',
     {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -626,7 +618,7 @@ test('with no person behind a write, sorlo writes only with skipPermissions', as
     { incoming: { socket: { remoteAddress: '203.0.113.9' } } },
   )
   expect(results).toEqual([
-    'No person is behind this api write, so sorlo can only read. Pass { skipPermissions: true } to write.',
+    'No person is behind this api write, so sorlo can only read. Write with system.',
     'made null',
   ])
 })
@@ -653,7 +645,7 @@ test('imports run the hooks by default, and skip them when left out', async () =
       },
     },
   }
-  const hooks = hookRuntime(settings, { db, types: all, migrations: async () => ({}) })
+  const { hooks } = appWith(settings)
 
   await fresh()
   await importContent(db, dir, { types: all, migrations: {}, storage: storage(), hooks })
@@ -679,23 +671,19 @@ test('an import that fails after a hook wrote through sorlo leaves nothing behin
   await resetDb()
   await migrate(db, await loadMigrations(migrationsDir))
 
-  const hooks = hookRuntime(
-    {
-      contentHooks: {
-        notes: {
-          beforeSave: async ({ values, sorlo, context }) => {
-            if (values.title === 'Second') throw new ValidationError({ title: 'Not this one.' })
-            if (context.wrote) return
-            context.wrote = true
-            const made = { values: { title: 'Made', summary: 'By a hook' } }
-            await sorlo.entries.create('notes', made, { skipPermissions: true })
-            calls.push('wrote')
-          },
+  const { hooks } = appWith({
+    contentHooks: {
+      notes: {
+        beforeSave: async ({ values, system, context }) => {
+          if (values.title === 'Second') throw new ValidationError({ title: 'Not this one.' })
+          if (context.wrote) return
+          context.wrote = true
+          await system.entries('notes').create({ values: { title: 'Made', summary: 'By a hook' } })
+          calls.push('wrote')
         },
       },
     },
-    { db, types: all, migrations: async () => ({}) },
-  )
+  })
   const importing = importContent(db, dir, { types: all, migrations: {}, storage: storage(), hooks })
   await expect(importing).rejects.toThrow('Not this one.')
   expect(calls).toEqual(['wrote'])
@@ -717,7 +705,7 @@ test('content migrations skip the hooks unless they opt in', async () => {
       },
     },
   }
-  const hooks = hookRuntime(settings, { db, types: all, migrations: async () => ({}) })
+  const { hooks } = appWith(settings)
   const longer = (hooks?: true) => ({
     up: ({ entries }: any) => entries.mapField('notes', 'body', (body: string) => `${body} four`),
     down: () => {},

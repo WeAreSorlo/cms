@@ -2,7 +2,7 @@ import { createApp } from '../src/app'
 import { checkEntries } from '../src/content'
 import { flattenValidationReport } from '../src/core'
 import { Database, uuidv7 } from '../src/db'
-import { createApiKey } from '../src/delivery'
+import { createApiKey } from '../src/keys'
 import { rebuildRelations } from '../src/relations'
 import { db, url } from './database'
 import { setUp, types } from './fixtures'
@@ -46,7 +46,7 @@ const send = async (method: string, path: string, body?: unknown) => {
   // Browsers send an Origin header with every POST, PUT and DELETE, which the CSRF check needs
   const headers: Record<string, string> = { cookie, origin: 'http://localhost' }
   if (body !== undefined) headers['content-type'] = 'application/json'
-  const response = await app.request(`/api${path}`, { method, headers, body: JSON.stringify(body) })
+  const response = await app.request(`/v1${path}`, { method, headers, body: JSON.stringify(body) })
   return { status: response.status, body: response.status === 204 ? null : await response.json() }
 }
 
@@ -218,13 +218,13 @@ test('with() swaps the IDs in the fields it names for what they link to, inside 
     ],
     credits: [{ person: grace.id, role: 'Editor' }],
   })
-  const entry = async (type: string, id: string) => (await deliver(`/entries/${type}/${id}`)).body.data
+  const entry = async (type: string, id: string) => (await deliver(`/entries/${id}`)).body.data
   const media = async (id: string) => (await deliver(`/media/${id}`)).body.data
 
   // Without it, links are IDs
   expect((await entry('blog', saved.id)).values).toEqual(saved.values)
 
-  const { body } = await deliver(`/entries/blog/${saved.id}?${params(['author', 'cover', 'blocks', 'credits'], 1)}`)
+  const { body } = await deliver(`/entries/${saved.id}?${params(['author', 'cover', 'blocks', 'credits'], 1)}`)
   expect(body.data.values).toEqual({
     ...saved.values,
     author: await entry('authors', ada.id),
@@ -238,9 +238,11 @@ test('with() swaps the IDs in the fields it names for what they link to, inside 
   expect(body.data.values.cover.url).toBe(`http://localhost/media/${photo}/photo.png`)
 
   // Lists and lookups by slug take it too
-  const listed = await deliver(`/entries/blog?${params(['author', 'cover', 'blocks', 'credits'], 1)}`)
+  const listed = await deliver(`/types/blog/entries?${params(['author', 'cover', 'blocks', 'credits'], 1)}`)
   expect(listed.body.data.find((found: { id: string }) => found.id === saved.id)).toEqual(body.data)
-  expect((await deliver(`/entries/blog/slug/links?${params(['author'])}`)).body.data.values.author.id).toBe(ada.id)
+  expect((await deliver(`/types/blog/entries/slug/links?${params(['author'])}`)).body.data.values.author.id).toBe(
+    ada.id,
+  )
 })
 
 test('with() resolves the links of what it finds a level at a time, down to the depth, leaving out what the API does not serve', async () => {
@@ -252,7 +254,7 @@ test('with() resolves the links of what it finds a level at a time, down to the 
 
   // The posts second links to, at a depth
   const related = async (depth?: number) =>
-    (await deliver(`/entries/blog/${second.id}?${params(['related'], depth)}`)).body.data.values.related
+    (await deliver(`/entries/${second.id}?${params(['related'], depth)}`)).body.data.values.related
 
   expect((await related(1))[0].values).toMatchObject({ title: 'First', author: ada.id, related: [second.id] })
 
@@ -268,7 +270,7 @@ test('with() resolves the links of what it finds a level at a time, down to the 
 
   // So are entries of a type that's been removed
   const withoutAuthors = createApp(db, new Map([...types].filter(([name]) => name !== 'authors')))
-  const { body } = await deliver(`/entries/blog/${first.id}?${params(['author'])}`, withoutAuthors)
+  const { body } = await deliver(`/entries/${first.id}?${params(['author'])}`, withoutAuthors)
   expect(body.data.values.author).toBeNull()
 
   // Archived entries are left out, which is null in a field that holds one
@@ -290,7 +292,7 @@ test('each level of with() loads its entries in one query and its media in anoth
 
   queries.length = 0
   const { body } = await deliver(
-    `/entries/blog?perPage=20&${params(['author', 'cover', 'credits'])}`,
+    `/types/blog/entries?perPage=20&${params(['author', 'cover', 'credits'])}`,
     createApp(counted, types),
   )
   expect(body.data).toHaveLength(20)
@@ -320,7 +322,7 @@ test('one reply holds at most 2,000 linked entries and files, counting every pla
     const text = JSON.stringify(body)
     return text.split('"publishedAt":').length - 1 - 5 + text.split('"mime":').length - 1
   }
-  const path = `/entries/blog?${params(['related', 'cover', 'blocks'], 5)}`
+  const path = `/types/blog/entries?${params(['related', 'cover', 'blocks'], 5)}`
 
   // 16 + 64 at the first level, then 48, 144, 432 and 1,296: 2,000 in all
   const { status, body } = await deliver(path)
@@ -338,7 +340,7 @@ test('one reply holds at most 2,000 linked entries and files, counting every pla
     },
   })
   expect(queries.filter((sql) => sql.includes('= any('))).toHaveLength(8)
-  expect((await deliver(`/entries/blog?${params(['related', 'cover', 'blocks'], 4)}`)).status).toBe(200)
+  expect((await deliver(`/types/blog/entries?${params(['related', 'cover', 'blocks'], 4)}`)).status).toBe(200)
 
   // delivery.maxLinks raises the limit, and Infinity lifts it
   for (const maxLinks of [2001, Infinity]) {
@@ -364,7 +366,7 @@ test('a link stored with its ID in capitals leaves the limit on', async () => {
 
   // The first level shows two links, then Q's two make four, past three, while E, never swapped in, shows nothing
   const { status, body } = await deliver(
-    `/entries/blog/${p.id}?${params(['related'], 2)}`,
+    `/entries/${p.id}?${params(['related'], 2)}`,
     createApp(db, types, { delivery: { maxLinks: 3 } }),
   )
   expect({ status, body }).toEqual({
@@ -382,24 +384,24 @@ test('a with or depth the delivery API cannot use replies 400', async () => {
     return body.message
   }
 
-  expect(await message('/entries/blog?with=author')).toBe(
+  expect(await message('/types/blog/entries?with=author')).toBe(
     'with must be a JSON list of fields, such as ["blocks","author"].',
   )
-  expect(await message(`/entries/blog?${params(['title'])}`)).toBe(
+  expect(await message(`/types/blog/entries?${params(['title'])}`)).toBe(
     `with can't name "title". Use blocks, author, cover, related, credits, which hold blog's links.`,
   )
-  expect(await message(`/entries/docs?${params(['title'])}`)).toBe(
+  expect(await message(`/types/docs/entries?${params(['title'])}`)).toBe(
     'docs has no relationship or media fields for with to name.',
   )
   for (const depth of ['0', '6', '1.5', 'deep']) {
-    expect(await message(`/entries/blog?${params(['author'])}&depth=${depth}`)).toBe(
+    expect(await message(`/types/blog/entries?${params(['author'])}&depth=${depth}`)).toBe(
       'depth must be a whole number from 1 to 5.',
     )
   }
 
   // A site sets its own default and maximum in sorlo.config.ts
   const deeper = createApp(db, types, { delivery: { depth: 3, maxDepth: 8 } })
-  expect((await deliver(`/entries/blog?${params(['author'])}&depth=8`, deeper)).status).toBe(200)
+  expect((await deliver(`/types/blog/entries?${params(['author'])}&depth=8`, deeper)).status).toBe(200)
   expect(() => createApp(db, types, { delivery: { depth: 3, maxDepth: 2 } })).toThrow(
     'delivery in sorlo.config.ts needs a whole number depth from 1 to its maxDepth.',
   )

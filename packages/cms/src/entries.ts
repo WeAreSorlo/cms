@@ -1,32 +1,35 @@
-import type { Preview, VersionOptions } from '.'
+import type { DeliveryOptions, Preview, VersionOptions } from '.'
+import { type ApiEnv, can, onlyPeople, origin, peopleFor, requestVia, userId, writeOf } from './access'
 import { ContentMigrationFile, appliedMigrations, catchUp } from './content'
 import { inputs, isEmptyValue, pickValues, validateServerValues, validationError } from './core'
 import { Database, isUuid, transaction, uuidv7 } from './db'
 import { page } from './embed'
 import { addEvents } from './events'
-import { type HookArgs, type HookSource, Refusal, type SiteHooks, Write, refusedReport } from './hooks'
-import { origin } from './media'
+import { type HookArgs, Refusal, type SiteHooks, Write, refusedReport } from './hooks'
 import {
+  Delivered,
   EntryRow,
   StatusRow,
+  deliveredEntries,
   entryIds,
   listEntries,
+  pageOf,
   parseQuery,
+  searchEntries,
   toAdminEntry,
   toEntry,
   usedBy,
   withStatus,
 } from './query'
-import { cmsInputs, saveRelations, serverInputs } from './relations'
+import { cmsInputs, deliverValues, parseWith, resolveLinks, saveRelations, serverInputs } from './relations'
+import { maxReplaced, replaceText } from './replace'
 import { EventName, maxTicked, versionSchema } from './schemas'
 import type { ContentType } from './types'
 import type { FieldSchema, InputSchema, ValidationReport } from '@sorlo/forms'
 import { Context, Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
-import { Kysely, sql } from 'kysely'
+import { Kysely, SelectQueryBuilder, SqlBool, sql } from 'kysely'
 import { isDeepStrictEqual } from 'node:util'
-
-export type AdminEnv = { Variables: { user: { id: string; email: string; name: string }; origin?: string } }
 
 const slugTaken = 'Another entry here already uses this slug.'
 const liveSlugTaken = 'A published entry here already uses this slug.'
@@ -345,10 +348,11 @@ export async function listVersions(db: Kysely<Database>, id: string, number?: nu
   return rows.map((version) => ({
     number: version.number,
     name: version.name,
-    createdBy: version.saver_id ? { id: version.saver_id, name: version.saver_name } : null,
+    // A person's row always has a name, which the left join can't tell
+    createdBy: version.saver_id ? { id: version.saver_id, name: version.saver_name! } : null,
     createdAt: version.created_at,
     publishedAt: version.published_at,
-    publishedBy: version.publisher_id ? { id: version.publisher_id, name: version.publisher_name } : null,
+    publishedBy: version.publisher_id ? { id: version.publisher_id, name: version.publisher_name! } : null,
     via: viaOf(version.chat_id, version.chat_title, version.token_id, version.token_name),
     publishedVia: viaOf(
       version.published_chat_id,
@@ -734,6 +738,8 @@ export function entrySaver(
       if (error instanceof DryRun) return error.saved
       if (error instanceof Refused) return { report: error.report }
       const constraint = (error as { constraint?: string }).constraint
+      if (constraint === 'entries_pkey')
+        throw new HTTPException(409, { message: 'An entry with this id exists already.' })
       // Its live parent was unpublished while it was being published
       if (constraint === 'published_entries_parent_id_fkey')
         throw new HTTPException(409, { message: unpublishedParent })
@@ -771,7 +777,6 @@ export function checkPreviews(previews: Record<string, Preview | null | undefine
 
 // The admin API for entries. Every route needs a session, which createApp checks
 export function entryRoutes(
-  db: Kysely<Database>,
   types: Map<string, ContentType>,
   migrations: () => Promise<Record<string, ContentMigrationFile>>,
   { keep }: Partial<VersionOptions> = {},
@@ -779,12 +784,21 @@ export function entryRoutes(
   previews: Record<string, Preview | null | undefined> = {},
   // The site's hooks, which every write here runs
   hooks?: SiteHooks,
+  // How deep with resolves links, and the most linked records a reply holds
+  delivery: Required<Omit<DeliveryOptions, 'origins'>> = { depth: 2, maxDepth: 5, maxLinks: 2000 },
 ) {
   if (keep !== undefined && (!Number.isInteger(keep) || keep < 1)) {
     throw new Error('versions.keep in sorlo.config.ts needs a whole number from 1.')
   }
+  const { depth, maxDepth, maxLinks } = delivery
+  if (![depth, maxDepth].every(Number.isInteger) || depth < 1 || depth > maxDepth) {
+    throw new Error('delivery in sorlo.config.ts needs a whole number depth from 1 to its maxDepth.')
+  }
+  if (maxLinks !== Infinity && !(Number.isInteger(maxLinks) && maxLinks >= 1)) {
+    throw new Error('delivery.maxLinks in sorlo.config.ts needs a whole number from 1, or Infinity for no limit.')
+  }
 
-  const app = new Hono<AdminEnv>()
+  const app = new Hono<ApiEnv>()
 
   // The last content migration to run, which values saved now have been through
   const lastMigration = async (trx: Kysely<Database>) =>
@@ -805,7 +819,7 @@ export function entryRoutes(
 
   // The ids sent to act on many of a type's entries at once: 1 to max of them, each sent once. A UUID's case doesn't
   // count, as Postgres ignores it, so one sent in capitals is the same entry.
-  const idsSent = async (c: Context<AdminEnv>, max = 100) => {
+  const idsSent = async (c: Context<ApiEnv>, max = 100) => {
     const ids: Array<string> = (await c.req.json().catch(() => ({})))?.ids
     if (!Array.isArray(ids) || ids.length < 1 || ids.length > max || !ids.every((id) => typeof id === 'string')) {
       throw new HTTPException(400, { message: `ids must list 1 to ${max.toLocaleString('en')} entry ids.` })
@@ -819,6 +833,7 @@ export function entryRoutes(
   // Each sent id's result in the order sent: the entry as it is now, why it was refused, or a 404 for an id that isn't
   // one of the type's entries. Rows and refusals are by the database's lower-case ids.
   const results = async (
+    c: Context<ApiEnv>,
     trx: Kysely<Database>,
     type: ContentType,
     ids: Array<string>,
@@ -836,50 +851,166 @@ export function entryRoutes(
       if (error) return { id, status: error.status, message: error.message }
       const row = found.get(id.toLowerCase())
       const warnings = writes.get(id.toLowerCase())?.reply
-      return row ? { id, status: 200, data: toAdminEntry(row), ...warnings } : { id, status: 404, message: notOfType }
+      return row
+        ? { id, status: 200, data: peopleFor(c, toAdminEntry(row)), ...warnings }
+        : { id, status: 404, message: notOfType }
     })
   }
 
-  const find = (id: string) => findEntry(db, types, id)
+  const find = (c: Context<ApiEnv>, id: string) => findEntry(c.var.db, types, id)
 
-  // The entry as it is now, with the warnings the write's hooks added
-  const reply = async (c: Context<AdminEnv>, id: string, status: 200 | 201 = 200, write?: Write) =>
-    c.json({ data: toAdminEntry((await find(id)).row), ...write?.reply }, status)
+  // The entry as it is now, or as a save left it, with the warnings the write's hooks added. Writes reply an entry as
+  // a read with status=draft and values=stored does.
+  const reply = async (c: Context<ApiEnv>, id: string, status: 200 | 201 = 200, write?: Write, row?: StatusRow) =>
+    c.json({ data: peopleFor(c, toAdminEntry(row ?? (await find(c, id)).row)), ...write?.reply }, status)
 
-  // A write by the signed-in person, for the site's hooks
-  const writeOf = (c: Context<AdminEnv>, source: HookSource = 'admin') =>
-    new Write(hooks, { user: c.var.user, source, origin: origin(c) })
+  // Through the request's database, which for the CMS's own code can be a write's transaction
+  const saverOf = (c: Context<ApiEnv>) => entrySaver(c.var.db, types, migrations, { keep })
 
-  const { migrated, saveEntry } = entrySaver(db, types, migrations, { keep })
+  // A version a save names: a whole number from 1, null for an entry never saved, or none
+  const versionSent = (version: unknown) => {
+    if (version !== undefined && version !== null && !(Number.isInteger(version) && (version as number) >= 1)) {
+      throw new HTTPException(400, {
+        message: 'version must be a whole number from 1, or null for an entry never saved.',
+      })
+    }
+    return version as number | null | undefined
+  }
 
-  // Create or update an entry from { values, parentId, publish }, where a type without drafts publishes every save
-  const save = async (c: Context<AdminEnv>, type: ContentType, id?: string) => {
-    const applied = await migrated()
+  // What a save that names the version it was made from checks once the entry is locked: that nobody saved it since,
+  // and for a token's publish, that no person took it off the site, which only a person puts back
+  const checkSave =
+    (c: Context<ApiEnv>, version: number | null | undefined, publish: boolean) =>
+    async (trx: Kysely<Database>, existing: EntryRow) => {
+      if (version !== undefined) {
+        const { newest } = await trx
+          .selectFrom('entry_versions')
+          .select((eb) => eb.fn.max('number').as('newest'))
+          .where('entry_id', '=', existing.id)
+          .executeTakeFirstOrThrow()
+        if ((newest ?? null) !== version) {
+          throw new HTTPException(409, {
+            message: `Its newest version is ${newest ?? 'none yet'}, not ${version ?? 'none'}. Read it again, since it may have changed.`,
+          })
+        }
+      }
+      if (publish && existing.taken_down_at) {
+        onlyPeople(
+          c,
+          'It was taken off the site after it was last published. Only a person publishes it again, in the admin.',
+        )
+      }
+    }
+
+  // Create or update an entry from { values, parentId, publish, version }, where a type without drafts publishes every
+  // save, and version, when sent, is the newest version the change was made from. A new entry can bring its own id, a
+  // UUID, such as one an export or a proposal gave it, which replies 409 once it's taken.
+  const save = async (c: Context<ApiEnv>, type: ContentType, id?: string) => {
     const body = await c.req.json().catch(() => ({}))
     const publish = type.drafts === false || body?.publish === true
+    can(c, id ? 'entries.update' : 'entries.create')
+    if (publish) can(c, 'entries.publish')
+    const version = versionSent(body?.version)
+    if (!id && body?.id !== undefined && !isUuid(body.id))
+      throw new HTTPException(400, { message: 'id must be a UUID.' })
+    const { migrated, saveEntry } = saverOf(c)
+    const applied = await migrated()
     const parentId: string | null = type.structure === 'hierarchical' ? (body?.parentId ?? null) : null
-    const write = writeOf(c)
+    const write = writeOf(hooks, c)
     const sent = () => ({ values: body?.values, parentId })
-    const saved = await saveEntry(type, c.var.user.id, applied, publish, sent, id, { write })
-    return saved.report ? c.json(saved.report, 422) : reply(c, saved.id, id ? 200 : 201, write)
+    const newId = id ? undefined : ((body?.id as string | undefined)?.toLowerCase() ?? uuidv7())
+    // The entry as the save left it, read in its transaction, so a save landing after it never shows in the reply
+    let row: StatusRow | undefined
+    const saved = await saveEntry(type, userId(c), applied, publish, sent, id, {
+      write,
+      newId,
+      via: requestVia(c),
+      before: checkSave(c, version, publish),
+      during: async (trx) => {
+        row = await withStatus(trx)
+          .selectAll()
+          .where('id', '=', (id ?? newId)!)
+          .executeTakeFirstOrThrow()
+      },
+    })
+    return saved.report ? c.json(saved.report, 422) : reply(c, saved.id, id ? 200 : 201, write, row)
   }
+
+  // Which copy a read gives and how its values come: the live copy by default, or with status=draft the newest draft
+  // with the editor's fields, and values as the site gets them by default, or with values=stored as they're saved, rich
+  // text as its tree, for editing
+  const readOf = (c: Context<ApiEnv>, type?: ContentType) => {
+    const status = c.req.query('status') ?? 'published'
+    if (status !== 'published' && status !== 'draft') {
+      throw new HTTPException(400, { message: 'status must be published or draft.' })
+    }
+    const values = c.req.query('values') ?? 'delivered'
+    if (values !== 'delivered' && values !== 'stored') {
+      throw new HTTPException(400, { message: 'values must be delivered or stored.' })
+    }
+    const draft = status === 'draft'
+    can(c, draft ? 'entries.drafts' : 'entries.read')
+    const resolving = type && parseWith(type, c.req.query(), delivery)
+    if (resolving && values === 'stored') throw new HTTPException(400, { message: 'with needs values=delivered.' })
+    return { draft, stored: values === 'stored', resolving }
+  }
+
+  // Rows as a read replies them
+  const shaped = async (
+    c: Context<ApiEnv>,
+    rows: Array<Delivered>,
+    { draft, stored, resolving }: ReturnType<typeof readOf>,
+  ) => {
+    const found = rows.map((row) => (draft ? peopleFor(c, toAdminEntry(row as StatusRow)) : toEntry(row)))
+    if (stored) return found
+    await deliverValues(c.var.db, types, origin(c), found, draft)
+    return resolving
+      ? resolveLinks(c.var.db, types, origin(c), found, resolving.names, resolving.depth, maxLinks, draft)
+      : found
+  }
+
+  // Where a read finds entries: live copies, or drafts that are archived or not
+  const entriesFrom = (c: Context<ApiEnv>, draft: boolean, archived = false): SelectQueryBuilder<any, any, {}> =>
+    archived ? withStatus(c.var.db).where('archived_at', 'is not', null) : deliveredEntries(c.var.db, draft)
 
   app.get('/types/:type/entries', async (c) => {
     const type = typeNamed(c.req.param('type'))
+    const read = readOf(c, type)
     const query = parseQuery(type, c.req.query())
     const archived = c.req.query('archived') === 'true'
-    const from = withStatus(db).where('archived_at', archived ? 'is not' : 'is', null)
-    const { data, pagination } = await listEntries<StatusRow>(from, type, query)
-    return c.json({ data: data.map(toAdminEntry), pagination })
+    if (archived && !read.draft) throw new HTTPException(400, { message: 'archived needs status=draft.' })
+    const { data, pagination } = await listEntries<Delivered>(entriesFrom(c, read.draft, archived), type, query)
+    return c.json({ data: await shaped(c, data, read), pagination })
   })
+
+  // One entry of a type by its id, slug or uri, leaving archived entries out. Only top-level entries have unique slugs.
+  const oneBy = async (c: Context<ApiEnv>, column: 'id' | 'slug' | 'uri', value: string) => {
+    const type = typeNamed(c.req.param('type')!)
+    const read = readOf(c, type)
+    const row = await entriesFrom(c, read.draft)
+      .selectAll()
+      .$castTo<Delivered>()
+      .where('type', '=', type.name)
+      .where(column, '=', value)
+      .$if(column === 'slug', (qb) => qb.where('parent_id', 'is', null))
+      .executeTakeFirst()
+    if (!row) throw new HTTPException(404)
+    const [data] = await shaped(c, [row], read)
+    return c.json({ data })
+  }
+
+  app.get('/types/:type/entries/slug/:slug', (c) => oneBy(c, 'slug', c.req.param('slug')))
+
+  app.get('/types/:type/entries/uri/:uri{.+}', (c) => oneBy(c, 'uri', c.req.param('uri')))
 
   // Select all in a list: the ids of every entry its query finds, as the list orders them, for
   // ticking them all. It takes the list's where, order and archived, and refuses past maxTicked.
   app.get('/types/:type/entries/ids', async (c) => {
+    can(c, 'entries.drafts')
     const type = typeNamed(c.req.param('type'))
     const query = parseQuery(type, c.req.query())
     const archived = c.req.query('archived') === 'true'
-    const from = db.selectFrom('entries').where('archived_at', archived ? 'is not' : 'is', null)
+    const from = c.var.db.selectFrom('entries').where('archived_at', archived ? 'is not' : 'is', null)
     const data = await entryIds(from, type, query, maxTicked)
     if (!data) {
       const most = maxTicked.toLocaleString('en')
@@ -890,16 +1021,26 @@ export function entryRoutes(
     return c.json({ data })
   })
 
+  // One entry by its id, which must be of the type, as an SDK typed by the type asks for it. After ids, which
+  // this would take for an id
+  app.get('/types/:type/entries/:id', (c) => {
+    const id = c.req.param('id')
+    if (!isUuid(id)) throw new HTTPException(404)
+    return oneBy(c, 'id', id)
+  })
+
   app.post('/types/:type/entries', async (c) => save(c, listNamed(c.req.param('type'))))
 
   // Bulk editing: save the changed fields of up to 100 of a type's entries, with one publish for
   // them all, replying with each one's result in the order sent. Each saves on its own, as PUT /entries/:id saves,
   // so the rows that pass are saved whatever happens to the others. Each merges into its entry as it's locked for the
-  // save, so another save's changes to its other fields are kept, however close together they land.
+  // save, so another save's changes to its other fields are kept, however close together they land, unless it names
+  // the version it was made from, which refuses it once someone has saved since.
   app.patch('/types/:type/entries', async (c) => {
+    can(c, 'entries.update')
     const type = listNamed(c.req.param('type'))
     const body = await c.req.json().catch(() => ({}))
-    const entries: Array<{ id: string; values: Record<string, any> }> = body?.entries
+    const entries: Array<{ id: string; values: Record<string, any>; version?: number | null }> = body?.entries
     const sound =
       Array.isArray(entries) &&
       entries.length >= 1 &&
@@ -909,23 +1050,30 @@ export function entryRoutes(
     if (new Set(entries.map((entry) => entry.id.toLowerCase())).size < entries.length) {
       throw new HTTPException(400, { message: 'Each entry can only be sent once.' })
     }
+    for (const entry of entries) versionSent(entry.version)
 
+    const { migrated, saveEntry } = saverOf(c)
     const applied = await migrated()
     const publish = type.drafts === false || body.publish === true
+    if (publish) can(c, 'entries.publish')
     const data = []
-    for (const { id, values } of entries) {
+    for (const { id, values, version } of entries) {
       try {
         // Pages stay where they are
         const merged = (saved?: EntryRow) => ({
           values: merge(type.fields, saved!.values, values),
           parentId: saved!.parent_id,
         })
-        const write = writeOf(c, 'bulk')
-        const saved = await saveEntry(type, c.var.user.id, applied, publish, merged, id, { write })
+        const write = writeOf(hooks, c, 'bulk')
+        const saved = await saveEntry(type, userId(c), applied, publish, merged, id, {
+          write,
+          via: requestVia(c),
+          before: checkSave(c, version, publish),
+        })
         data.push(
           saved.report
             ? { id, status: 422, report: saved.report }
-            : { id, status: 200, data: toAdminEntry((await find(id)).row), ...write.reply },
+            : { id, status: 200, data: peopleFor(c, toAdminEntry((await find(c, id)).row)), ...write.reply },
         )
       } catch (error) {
         if (!(error instanceof HTTPException)) throw error
@@ -940,11 +1088,12 @@ export function entryRoutes(
   // all are stamped with one time, replying with each one's result in the order sent. One already archived stays as it
   // is.
   app.post('/types/:type/entries/archive', async (c) => {
+    can(c, 'entries.archive')
     const type = listNamed(c.req.param('type'))
     const ids = await idsSent(c)
     const uuids = ids.filter(isUuid)
     const writes = new Map<string, Write>()
-    const data = await db.transaction().execute(async (trx) => {
+    const data = await transaction(c.var.db, async (trx) => {
       const found = uuids.length
         ? await trx.selectFrom('entries').select('id').where('type', '=', type.name).where('id', 'in', uuids).execute()
         : []
@@ -952,7 +1101,7 @@ export function entryRoutes(
       // leaves the others to archive
       const refused = new Map<string, HTTPException>()
       for (const { id } of found) {
-        const write = writeOf(c, 'bulk')
+        const write = writeOf(hooks, c, 'bulk')
         try {
           await transaction(trx, (each) => archive(each, [id], write))
           writes.set(id, write)
@@ -961,7 +1110,7 @@ export function entryRoutes(
           refused.set(id, error)
         }
       }
-      return results(trx, type, ids, refused, writes)
+      return results(c, trx, type, ids, refused, writes)
     })
     for (const write of writes.values()) await write.flush()
     return c.json({ data })
@@ -971,11 +1120,12 @@ export function entryRoutes(
   // replying with each one's result in the order sent. Parents go first, so a page sent with its parent comes back
   // after it, and one whose parent stays archived gets a 409. One that isn't archived stays as it is.
   app.post('/types/:type/entries/restore', async (c) => {
+    can(c, 'entries.archive')
     const type = listNamed(c.req.param('type'))
     const ids = await idsSent(c)
     const uuids = ids.filter(isUuid)
     const writes = new Map<string, Write>()
-    const data = await db.transaction().execute(async (trx) => {
+    const data = await transaction(c.var.db, async (trx) => {
       // How many ancestors each has, at any depth, since a page's parent may not be among those sent
       const { rows } = await sql<{ id: string; parent_id: string | null }>`
         with recursive up as (
@@ -990,7 +1140,7 @@ export function entryRoutes(
 
       const refused = new Map<string, HTTPException>()
       for (const row of rows) {
-        const write = writeOf(c, 'bulk')
+        const write = writeOf(hooks, c, 'bulk')
         try {
           await transaction(trx, (each) => restore(each, row, write))
           writes.set(row.id, write)
@@ -999,7 +1149,7 @@ export function entryRoutes(
           refused.set(row.id, error)
         }
       }
-      return results(trx, type, ids, refused, writes)
+      return results(c, trx, type, ids, refused, writes)
     })
     for (const write of writes.values()) await write.flush()
     return c.json({ data })
@@ -1009,6 +1159,7 @@ export function entryRoutes(
   // Archive to warn of before it takes them off the site. Links from among them, or from pages under them, which go
   // with them, and from archived entries don't count, and nor do entries already archived.
   app.post('/types/:type/entries/used-by', async (c) => {
+    can(c, 'entries.drafts')
     const type = listNamed(c.req.param('type'))
     const ids = (await idsSent(c, maxTicked)).filter(isUuid)
     const { rows } = await sql<{ count: number }>`
@@ -1023,23 +1174,24 @@ export function entryRoutes(
       join entry_relations link on link.target_id = tree.id
       join entries source on source.id = link.entry_id
       where source.archived_at is null and source.id not in (select id from tree)
-    `.execute(db)
+    `.execute(c.var.db)
     return c.json({ data: { count: rows[0].count } })
   })
 
-  // A singleton's entry, created the first time it's opened
+  // A singleton's entry for its editor, as a write replies it, created the first time it's opened
   app.get('/types/:type/singleton', async (c) => {
+    can(c, 'entries.create')
     const type = typeNamed(c.req.param('type'))
     if (type.structure !== 'singleton') throw new HTTPException(404)
 
-    const row = await db.transaction().execute(async (trx) => {
+    const row = await transaction(c.var.db, async (trx) => {
       // Two admins opening a new singleton at once still make one entry
       await sql`select pg_advisory_xact_lock(hashtext(${type.name}))`.execute(trx)
       const found = await trx.selectFrom('entries').select('id').where('type', '=', type.name).executeTakeFirst()
       if (found) return found
 
       const values = pickValues(type.fields, {}, cmsInputs)
-      const user = c.var.user.id
+      const user = userId(c)
       return trx
         .insertInto('entries')
         .values({
@@ -1057,13 +1209,117 @@ export function entryRoutes(
     return reply(c, row.id)
   })
 
-  app.get('/entries/:id', (c) => reply(c, c.req.param('id')))
+  // The types a request names, as a comma-separated list, each one the site has, or every type when it names none.
+  // Entries of types since removed are left out, as the admin can't show them.
+  const typesNamed = (names: unknown) => {
+    if (names === undefined) return [...types.values()]
+    const list = Array.isArray(names) ? names : typeof names === 'string' ? names.split(',') : undefined
+    if (!list?.length || !list.every((name) => typeof name === 'string')) {
+      throw new HTTPException(400, { message: 'types must name content types.' })
+    }
+    const unknown = list.filter((name) => !types.has(name))
+    if (unknown.length) {
+      throw new HTTPException(400, { message: `There's no content type named ${unknown.join(' or ')}.` })
+    }
+    return list.map((name) => types.get(name)!)
+  }
+
+  // The entries with a text value that holds some text, in any field at any depth, ignoring case, across every type or
+  // those named: live copies, or with status=draft drafts, archived ones left out, the most recently edited first
+  app.get('/search', async (c) => {
+    const read = readOf(c)
+    const text = c.req.query('q')
+    if (!text || text.length > 200) {
+      throw new HTTPException(400, { message: 'q must be 1 to 200 characters of text to look for.' })
+    }
+    const names = typesNamed(c.req.query('types')).map((type) => type.name)
+    const { page, perPage } = pageOf(c.req.query())
+    const from = entriesFrom(c, read.draft).where(sql<SqlBool>`${sql.ref('type')} = any(${names})`)
+    const { data, pagination } = await searchEntries<Delivered>(from, text, page, perPage)
+    return c.json({ data: await shaped(c, data, read), pagination })
+  })
+
+  // Find and replace: { find, replace } replaces text exactly as written in the text, long text, Markdown and rich text
+  // fields of entries' drafts, across every type or those in types, or only the entries in ids, saving each one
+  // changed as a bulk edit merges it, as of the version it was read at. Types without drafts, whose saves go live,
+  // are left out. It goes through up to 100 changed entries a call, in the order of their ids, after the one in after.
+  // Replies each changed entry's result with how many replacements it made, where it stopped for the next call, how
+  // many more entries mention the text, the other capitals it's written in, and the types it left out.
+  app.post('/replace', async (c) => {
+    can(c, 'entries.update')
+    const body = await c.req.json().catch(() => ({}))
+    const { find: text, replace, ids, after } = body ?? {}
+    if (typeof text !== 'string' || !text || text.length > 200) {
+      throw new HTTPException(400, { message: 'find must be 1 to 200 characters of text.' })
+    }
+    if (typeof replace !== 'string' || replace.length > 200) {
+      throw new HTTPException(400, { message: 'replace must be up to 200 characters of text.' })
+    }
+    const sound =
+      Array.isArray(ids) && ids.length >= 1 && ids.length <= maxReplaced && ids.every((id) => typeof id === 'string')
+    if (ids !== undefined && !sound) {
+      throw new HTTPException(400, { message: `ids must list 1 to ${maxReplaced} entry ids.` })
+    }
+    const named = typesNamed(body?.types)
+    const left = named.filter((type) => type.drafts === false)
+    const { migrated, saveEntry } = saverOf(c)
+    const applied = await migrated()
+    const data: Array<Record<string, unknown>> = []
+    const done = await replaceText(
+      c.var.db,
+      { find: text, replace, types: named.filter((type) => type.drafts !== false), left, ids, after },
+      async ({ row, type, after: change, count }) => {
+        const write = writeOf(hooks, c)
+        try {
+          const merged = (saved?: EntryRow) => ({
+            values: merge(type.fields, saved!.values, change.values),
+            parentId: saved!.parent_id,
+          })
+          const saved = await saveEntry(type, userId(c), applied, false, merged, row.id, {
+            write,
+            via: requestVia(c),
+            before: checkSave(c, row.version, false),
+          })
+          if (saved.report) {
+            data.push({ id: row.id, status: 422, report: saved.report })
+            return false
+          }
+          const entry = peopleFor(c, toAdminEntry((await find(c, row.id)).row))
+          data.push({ id: row.id, status: 200, data: entry, replaced: count, ...write.reply })
+          return true
+        } catch (error) {
+          if (!(error instanceof HTTPException)) throw error
+          data.push({ id: row.id, status: error.status, message: error.message })
+          return false
+        }
+      },
+    )
+    return c.json({ data, ...done, left: ids ? [] : left.map((type) => type.name) })
+  })
+
+  // One entry by its id. Its draft can be archived, which its archivedAt says.
+  app.get('/entries/:id', async (c) => {
+    const read = readOf(c)
+    const id = c.req.param('id')
+    const row = read.draft
+      ? (await find(c, id)).row
+      : isUuid(id) &&
+        (await c.var.db.selectFrom('published_entries').selectAll().where('id', '=', id).executeTakeFirst())
+    if (!row) throw new HTTPException(404)
+    // An entry of a type since removed has no fields to resolve
+    const type = types.get(row.type)
+    const resolving = type && parseWith(type, c.req.query(), delivery)
+    if (resolving && read.stored) throw new HTTPException(400, { message: 'with needs values=delivered.' })
+    const [data] = await shaped(c, [row], { ...read, resolving })
+    return c.json({ data })
+  })
 
   // The editor's Preview, a link that opens a new tab here: the address previews gives the entry's saved draft, as the
   // delivery API replies it to a preview key, worked out as the tab opens, so one that expires still works, and
   // followed. The address never sits in the admin's page. Previews leave archived entries out, as delivery does.
   app.get('/entries/:id/preview', async (c) => {
-    const { row } = await find(c.req.param('id'))
+    can(c, 'entries.drafts')
+    const { row } = await find(c, c.req.param('id'))
     const preview = previews[row.type]
     const none = (status: 404 | 500, text: string) =>
       c.html(page('No preview', `<p>${text}</p>`), status, {
@@ -1073,7 +1329,7 @@ export function entryRoutes(
     if (preview == null || row.archived_at) return none(404, missing)
     try {
       // Through JSON, so its dates are strings, as the site's preview route sees them
-      const entry = JSON.parse(JSON.stringify(toEntry(row)))
+      const { createdBy, updatedBy, ...entry } = JSON.parse(JSON.stringify(toAdminEntry(row)))
       const url = typeof preview === 'function' ? await preview({ entry }) : preview
       // Such as entry.slug && an address, before a draft has its slug
       if (!url) return none(404, missing)
@@ -1087,28 +1343,36 @@ export function entryRoutes(
   })
 
   app.put('/entries/:id', async (c) => {
-    const { row, type } = await find(c.req.param('id'))
+    const { row, type } = await find(c, c.req.param('id'))
     if (row.archived_at) throw new HTTPException(409, { message: archived })
     return save(c, type, row.id)
   })
 
   // Take an entry off the live site, with the live pages under it, keeping its draft
   app.post('/entries/:id/unpublish', async (c) => {
-    const { row, type } = await find(c.req.param('id'))
+    can(c, 'entries.publish')
+    onlyPeople(c, 'Only a person takes an entry off the site, in the admin.')
+    const { row, type } = await find(c, c.req.param('id'))
     if (type.drafts === false) {
       throw new HTTPException(409, {
         message: `${type.label} has no drafts, so its entries are live until they're archived.`,
       })
     }
-    const write = writeOf(c)
-    await db.transaction().execute((trx) => unpublish(trx, [row.id], write))
+    const write = writeOf(hooks, c)
+    await transaction(c.var.db, (trx) => unpublish(trx, [row.id], write))
     await write.flush()
     return reply(c, row.id, 200, write)
   })
 
   // Move an entry among its siblings, numbering them from 0 in their new order. The live order changes at once.
   app.put('/entries/:id/position', async (c) => {
-    const { row, type } = await find(c.req.param('id'))
+    can(c, 'entries.update')
+    // The live order changes at once
+    onlyPeople(
+      c,
+      "Only a person moves a page among its siblings, in the admin, since the live site's order changes at once.",
+    )
+    const { row, type } = await find(c, c.req.param('id'))
     const { position } = await c.req.json().catch(() => ({}))
     if (type.structure !== 'hierarchical' || row.archived_at) {
       throw new HTTPException(409, {
@@ -1119,7 +1383,7 @@ export function entryRoutes(
       throw new HTTPException(400, { message: 'position must be a whole number from 0.' })
     }
 
-    const siblings = await db
+    const siblings = await c.var.db
       .selectFrom('entries')
       .select('id')
       .where('type', '=', type.name)
@@ -1132,7 +1396,7 @@ export function entryRoutes(
     const ids = siblings.map((sibling) => sibling.id)
     ids.splice(position, 0, row.id)
 
-    await db.transaction().execute(async (trx) => {
+    await transaction(c.var.db, async (trx) => {
       const { rows } = await sql<{ id: string }>`
         update entries set position = ordered.position - 1
         from unnest(${ids}::uuid[]) with ordinality as ordered (id, position)
@@ -1156,26 +1420,29 @@ export function entryRoutes(
   // Archive an entry with its descendants that aren't archived, stamped with the same time so restoring brings back
   // just those. It takes them off the live site, with the live pages under them.
   app.post('/entries/:id/archive', async (c) => {
-    const { row } = await find(c.req.param('id'))
-    const write = writeOf(c)
-    await db.transaction().execute((trx) => archive(trx, [row.id], write))
+    can(c, 'entries.archive')
+    const { row } = await find(c, c.req.param('id'))
+    const write = writeOf(hooks, c)
+    await transaction(c.var.db, (trx) => archive(trx, [row.id], write))
     await write.flush()
     return reply(c, row.id, 200, write)
   })
 
   // Restoring gives back drafts, to publish again
   app.post('/entries/:id/restore', async (c) => {
-    const { row } = await find(c.req.param('id'))
-    const write = writeOf(c)
-    await db.transaction().execute((trx) => restore(trx, row, write))
+    can(c, 'entries.archive')
+    const { row } = await find(c, c.req.param('id'))
+    const write = writeOf(hooks, c)
+    await transaction(c.var.db, (trx) => restore(trx, row, write))
     await write.flush()
     return reply(c, row.id, 200, write)
   })
 
   // The entries that link to this one, archived ones included
   app.get('/entries/:id/used-by', async (c) => {
-    const { row } = await find(c.req.param('id'))
-    return c.json({ data: (await usedBy(db, row.id)).map(toAdminEntry) })
+    can(c, 'entries.drafts')
+    const { row } = await find(c, c.req.param('id'))
+    return c.json({ data: (await usedBy(c.var.db, row.id)).map((row) => peopleFor(c, toAdminEntry(row))) })
   })
 
   // Delete an archived entry for good, with its descendants, which are archived too, and its versions. Links from
@@ -1184,14 +1451,15 @@ export function entryRoutes(
   // shortcut: only drafts' links count, so a live copy can keep one its draft has dropped, which with() then leaves out;
   // record live copies' links in entry_relations too when that matters
   app.delete('/entries/:id', async (c) => {
-    const { row, type } = await find(c.req.param('id'))
+    can(c, 'entries.archive')
+    const { row, type } = await find(c, c.req.param('id'))
     if (!row.archived_at) throw new HTTPException(409, { message: 'Archive the entry before deleting it.' })
 
     const { users } = (
       await sql<{ users: number }>`${tree([row.id])}
         select count(distinct entry_id)::int as users from entry_relations
         where target_id in (select id from tree) and entry_id not in (select id from tree)
-      `.execute(db)
+      `.execute(c.var.db)
     ).rows[0]
     if (users) {
       const linked = `${users === 1 ? 'Another entry links' : `${users} other entries link`} to this one`
@@ -1199,7 +1467,7 @@ export function entryRoutes(
       throw new HTTPException(409, { message: `${linked}${under}. Remove the links before deleting it.` })
     }
 
-    await db.transaction().execute(async (trx) => {
+    await transaction(c.var.db, async (trx) => {
       // The whole tree, rather than leaving its descendants to the cascade, so each one gets its event
       const { rows } = await sql<EntryRow>`${tree([row.id])}
         delete from entries using tree where entries.id = tree.id returning entries.*
@@ -1222,8 +1490,8 @@ export function entryRoutes(
   }
 
   // One of an entry's versions, as the list gives it, or a 404
-  const versionOf = async (id: string, number: number) => {
-    const [version] = await listVersions(db, id, number)
+  const versionOf = async (c: Context<ApiEnv>, id: string, number: number) => {
+    const [version] = await listVersions(c.var.db, id, number)
     if (!version) throw new HTTPException(404)
     return version
   }
@@ -1231,35 +1499,41 @@ export function entryRoutes(
   // To restore a version, save its values again under its parent, which GET /entries/:id/versions/:number replies, with
   // the values brought up to date
   app.get('/entries/:id/versions', async (c) => {
-    const { row } = await find(c.req.param('id'))
-    return c.json({ data: await listVersions(db, row.id) })
+    can(c, 'entries.drafts')
+    can(c, 'people.read')
+    const { row } = await find(c, c.req.param('id'))
+    return c.json({ data: await listVersions(c.var.db, row.id) })
   })
 
   // Name a version, or clear its name with an empty one. An archived entry's versions stay as they are.
   app.put('/entries/:id/versions/:number', async (c) => {
-    const { row } = await find(c.req.param('id'))
-    const { number } = await versionOf(row.id, numberOf(c.req.param('number')))
+    can(c, 'entries.update')
+    onlyPeople(c, 'Only a person names versions, in the admin.')
+    const { row } = await find(c, c.req.param('id'))
+    const { number } = await versionOf(c, row.id, numberOf(c.req.param('number')))
     if (row.archived_at) throw new HTTPException(409, { message: archived })
 
     const values = pickValues(versionSchema, (await c.req.json().catch(() => null)) ?? {}, inputs)
     const report = await validateServerValues(versionSchema, values, inputs)
     if (!report.isValid) return c.json(report, 422)
 
-    await db
+    await c.var.db
       .updateTable('entry_versions')
       .set({ name: values.name?.trim() || null })
       .where('entry_id', '=', row.id)
       .where('number', '=', number)
       .execute()
-    return c.json({ data: await versionOf(row.id, number) })
+    return c.json({ data: await versionOf(c, row.id, number) })
   })
 
   // Delete a version for good, except the current one, the live one and an archived entry's. Numbers never shift, and
   // since the current version stays, new ones go on numbering from it. Only the newest version is ever published, so a
   // version that passes these checks can't become current or live while it's deleted.
   app.delete('/entries/:id/versions/:number', async (c) => {
-    const { row } = await find(c.req.param('id'))
-    const { number } = await versionOf(row.id, numberOf(c.req.param('number')))
+    can(c, 'entries.update')
+    onlyPeople(c, 'Only a person deletes versions, in the admin.')
+    const { row } = await find(c, c.req.param('id'))
+    const { number } = await versionOf(c, row.id, numberOf(c.req.param('number')))
     if (row.archived_at) throw new HTTPException(409, { message: archived })
     if (number === row.version) {
       throw new HTTPException(409, { message: `Version ${number} is the current version, so it can't be deleted.` })
@@ -1270,13 +1544,15 @@ export function entryRoutes(
       })
     }
 
-    await db.deleteFrom('entry_versions').where('entry_id', '=', row.id).where('number', '=', number).execute()
+    await c.var.db.deleteFrom('entry_versions').where('entry_id', '=', row.id).where('number', '=', number).execute()
     return c.body(null, 204)
   })
 
   app.get('/entries/:id/versions/:number', async (c) => {
-    const { row } = await find(c.req.param('id'))
-    return c.json({ data: await readVersion(db, migrations, row, numberOf(c.req.param('number'))) })
+    can(c, 'entries.drafts')
+    can(c, 'people.read')
+    const { row } = await find(c, c.req.param('id'))
+    return c.json({ data: await readVersion(c.var.db, migrations, row, numberOf(c.req.param('number'))) })
   })
 
   return app

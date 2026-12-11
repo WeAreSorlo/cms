@@ -72,7 +72,14 @@ const shadows = ['--cms-shadow-1', '--cms-shadow-2']
 // A dark shape on a transparent ground, so the squares behind it show, then the same chosen, then a file that isn't
 // a picture
 const shape = `data:image/svg+xml,${encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><circle cx='5' cy='5' r='3'/></svg>")}`
-const sample = { size: 2048, width: 10, height: 10, caption: null, createdAt: '2026-10-28T12:00:00Z' }
+const sample = {
+  size: 2048,
+  width: 10,
+  height: 10,
+  caption: null,
+  createdAt: '2026-10-28T12:00:00Z',
+  updatedAt: '2026-10-28T12:00:00Z',
+}
 const sampleFiles: Array<Media> = [
   { ...sample, id: 'shape', name: 'a-transparent-shape.svg', mime: 'image/svg+xml', alt: null, url: shape },
   { ...sample, id: 'chosen', name: 'chosen-in-a-picker.svg', mime: 'image/svg+xml', alt: 'A circle', url: shape },
@@ -610,6 +617,7 @@ const sampleEntry = (id: string, status: Status, values: Record<string, any>): E
   createdBy: null,
   updatedBy: null,
   status,
+  version: 1,
   publishedVersion: status === 'draft' ? null : 1,
 })
 

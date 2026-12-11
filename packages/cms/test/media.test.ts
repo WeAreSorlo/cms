@@ -1,7 +1,7 @@
 import { createApp } from '../src/app'
 import { adminServer } from '../src/build'
 import { uuidv7 } from '../src/db'
-import { createApiKey } from '../src/delivery'
+import { createApiKey } from '../src/keys'
 import { preview } from '../src/media'
 import { db } from './database'
 import { setUp, types } from './fixtures'
@@ -47,7 +47,7 @@ const headers = () => ({ cookie, origin: 'http://localhost' })
 
 const send = async (method: string, path: string, body?: unknown) => {
   const init = body === undefined ? {} : { body: JSON.stringify(body) }
-  const response = await app.request(`/api${path}`, {
+  const response = await app.request(`/v1${path}`, {
     method,
     headers: { ...headers(), 'content-type': 'application/json' },
     ...init,
@@ -58,7 +58,7 @@ const send = async (method: string, path: string, body?: unknown) => {
 const upload = async (bytes: Uint8Array | string, name: string, to = app) => {
   const body = new FormData()
   body.append('file', new File([bytes as BlobPart], name))
-  const response = await to.request('/api/media', { method: 'POST', headers: headers(), body })
+  const response = await to.request('/v1/media', { method: 'POST', headers: headers(), body })
   return { status: response.status, body: await response.json() }
 }
 
@@ -88,10 +88,10 @@ const sandbox = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
 
 test('needs a session', async () => {
   for (const [method, path] of [
-    ['GET', '/api/media'],
-    ['POST', '/api/media'],
-    ['PUT', `/api/media/${uuidv7()}`],
-    ['DELETE', `/api/media/${uuidv7()}`],
+    ['GET', '/v1/media'],
+    ['POST', '/v1/media'],
+    ['PUT', `/v1/media/${uuidv7()}`],
+    ['DELETE', `/v1/media/${uuidv7()}`],
   ]) {
     const response = await app.request(path, { method, headers: { origin: 'http://localhost' } })
     expect(response.status).toBe(401)
@@ -197,7 +197,7 @@ test('rejects files of the wrong type, whatever they are named', async () => {
   const xhtml = '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><script>alert(1)</script></html>'
   expect(await upload(xhtml, 'logo.svg')).toEqual(rejection(`XML files can't be uploaded. ${allowed}`))
 
-  const missing = await app.request('/api/media', { method: 'POST', headers: headers(), body: new FormData() })
+  const missing = await app.request('/v1/media', { method: 'POST', headers: headers(), body: new FormData() })
   expect({ status: missing.status, body: await missing.json() }).toEqual(rejection('Choose a file to upload.'))
   expect(await stored()).toEqual([])
 

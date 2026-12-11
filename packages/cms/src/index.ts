@@ -117,8 +117,8 @@ export type Preview = string | ((context: { entry: DraftEntry }) => PreviewUrl |
 // An http or https address, or nothing for no preview
 export type PreviewUrl = string | null | undefined
 
-// An entry's saved draft, as the delivery API replies it to a preview key: its values can be unfinished, and one that
-// has never been live has no publishedAt
+// An entry's saved draft, as the API replies it with status=draft: its values can be unfinished, and one that has never
+// been live has no publishedAt
 export interface DraftEntry {
   id: string
   type: string
@@ -130,6 +130,11 @@ export interface DraftEntry {
   createdAt: string
   updatedAt: string
   publishedAt: string | null
+  archivedAt: string | null
+  // draft until it's published, then published, or changed once a newer version is saved
+  status: 'draft' | 'published' | 'changed'
+  version: number | null
+  publishedVersion: number | null
 }
 
 // What MCP tokens can be given besides reading and Save drafts
@@ -158,7 +163,7 @@ export interface DeliveryOptions {
   depth?: number
   // The most levels a request can ask for, 5 if not given. Each level can multiply the entries a reply holds.
   maxDepth?: number
-  // The sites whose JavaScript can read /v1/entries and /v1/media, such as https://example.com. Any site can if not
+  // The sites whose JavaScript can read the API with a key, such as https://example.com. Any site can if not
   // given. A key in a site's pages is public anyway, and servers aren't browsers, so this never stops them.
   origins?: Array<string>
   // The most linked entries and files one reply can hold, counting each place it shows one, 2,000 if not given.
@@ -226,19 +231,14 @@ export { AiError } from './ai'
 export type { ContentMigration, EntryChanges } from './content'
 export type {
   ContentHooks,
-  EntryChange,
   EntryHooks,
-  EntryListQuery,
   FormHooks,
   HookArgs,
   HookSource,
   HookUser,
   MediaHooks,
-  Sorlo,
   SubmissionHooks,
   Warnings,
-  WriteOptions,
-  Written,
 } from './hooks'
 export { ValidationError } from './hooks'
 export type { AdminEntry } from './query'

@@ -4,6 +4,7 @@ import type { ContentType, SharedGroup } from '../src/types'
 import { lexical } from '@sorlo/field-lexical'
 import { markdown } from '@sorlo/field-markdown'
 import { FieldSchema, Input, ValidationReport, flattenValidationReport, inputs } from '@sorlo/forms'
+import { type AnyTypes, type EditedEntry, SorloError, createClient } from '@sorlo/sdk'
 import { createContext, useContext, useEffect } from 'react'
 
 export type { ContentType, SharedGroup }
@@ -125,27 +126,11 @@ export function listView(
 
 export const SectionContext = createContext((section: string) => {})
 
-// An entry as the admin API returns it. It's a draft until it's published, then published, or changed once a newer
-// version is saved, and publishedVersion is the number of the version that's live.
-export interface Entry {
-  id: string
-  type: string
-  slug: string | null
-  uri: string | null
-  parentId: string | null
-  position: number | null
-  values: Record<string, any>
-  createdAt: string
-  updatedAt: string
-  publishedAt: string | null
-  archivedAt: string | null
-  createdBy: string | null
-  updatedBy: string | null
-  status: Status
-  publishedVersion: number | null
-}
+// An entry as the admin reads it, its draft with its values as saved, which the admin reads loosely since it serves
+// every type
+export type Entry = Omit<EditedEntry, 'values'> & { values: Record<string, any> }
 
-export type Status = 'draft' | 'published' | 'changed'
+export type Status = Entry['status']
 
 // Such as 1 entry or 1,240 entries
 export const count = (length: number, one: string, many: string) =>
@@ -165,32 +150,17 @@ export function messageLines(fields: Array<FieldSchema>, report?: { fields: Reco
   })
 }
 
-// Call the admin API with JSON, or with FormData for an upload. A validation report comes back with its 422, and any
-// other failure throws its message.
-export async function api(method: string, path: string, body?: unknown) {
-  const sendsJson = body !== undefined && !(body instanceof FormData)
-  const response = await fetch(`/api${path}`, {
-    method,
-    headers: sendsJson ? { 'content-type': 'application/json' } : {},
-    body: sendsJson ? JSON.stringify(body) : (body as FormData | undefined),
-  })
+// The CMS's API, through the SDK, as the person signed in to this page, whose session is a cookie
+export const cms = createClient<false, AnyTypes>({ url: '' })
 
-  const json = response.status === 204 ? null : await response.json().catch(() => null)
-  if (!response.ok && response.status !== 422) throw new Error(json?.message ?? response.statusText)
-  return { status: response.status, body: json }
-}
+export { SorloError }
 
-// Every live entry of a type, through all the pages, siblings in order
-export async function allEntries(type: ContentType) {
-  const entries: Array<Entry> = []
-  const order = encodeURIComponent('{"position":"asc"}')
-  for (let page = 1, lastPage = 1; page <= lastPage; page++) {
-    const { body } = await api('GET', `/types/${type.name}/entries?order=${order}&perPage=100&page=${page}`)
-    entries.push(...body.data)
-    lastPage = body.pagination.lastPage
-  }
-  return entries
-}
+// The report of a refusal that's a failed validation, for a form's applyReport, or nothing for any other failure
+export const reportOf = (error: unknown) => (error instanceof SorloError ? error.report : undefined)
+
+// Every entry of a type that isn't archived, as drafts, through all the pages, siblings in order
+export const allEntries = (type: ContentType): Promise<Array<Entry>> =>
+  cms.entries(type.name).drafts().stored().orderBy('position', 'asc').all()
 
 // A value as text, formatted by its field's input
 export function formatValue(field: FieldSchema | undefined, value: any) {

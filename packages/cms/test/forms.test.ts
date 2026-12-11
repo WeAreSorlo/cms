@@ -1,6 +1,6 @@
 import { createApp } from '../src/app'
-import { createApiKey } from '../src/delivery'
 import { embedHtml } from '../src/embed'
+import { createApiKey } from '../src/keys'
 import { db } from './database'
 import { contactFields, setUp, types } from './fixtures'
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
@@ -21,7 +21,7 @@ afterAll(() => db.destroy())
 
 // The admin API, with the session cookie and the Origin header browsers send
 const admin = async (method: string, path: string, body?: unknown) => {
-  const response = await app.request(`/api${path}`, {
+  const response = await app.request(`/v1${path}`, {
     method,
     headers: { cookie, origin: 'http://localhost', 'content-type': 'application/json' },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -42,7 +42,7 @@ const valid = { name: 'Ada', email: 'ada@example.com', address: { town: 'Leeds' 
 // A submission sent as JSON, as the SDK sends it
 const submit = async (form: string, values: unknown, headers: Record<string, string> = {}, ip?: string, to = app) => {
   const response = await visit(
-    `/v1/forms/${form}`,
+    `/v1/forms/${form}/submissions`,
     { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(values) },
     ip,
     to,
@@ -53,7 +53,7 @@ const submit = async (form: string, values: unknown, headers: Record<string, str
 // A submission from a plain HTML form on another site, with JavaScript off
 const post = async (form: string, fields: Array<[string, string]>, ip?: string, to = app) => {
   const response = await visit(
-    `/v1/forms/${form}`,
+    `/v1/forms/${form}/submissions`,
     {
       method: 'POST',
       headers: {
@@ -120,9 +120,9 @@ test("checks a form's settings and fields, which take core's inputs", async () =
 test('the admin routes need a session', async () => {
   const { id } = await createForm()
   for (const [method, path] of [
-    ['GET', '/api/forms'],
-    ['GET', `/api/forms/${id}/submissions`],
-    ['POST', `/api/submissions/${id}/archive`],
+    ['GET', '/v1/forms'],
+    ['GET', `/v1/forms/${id}/submissions`],
+    ['POST', `/v1/submissions/${id}/archive`],
   ]) {
     const response = await app.request(path, { method, headers: { origin: 'http://localhost' } })
     expect(response.status).toBe(401)
@@ -131,7 +131,18 @@ test('the admin routes need a session', async () => {
 
 test("anyone can get a form's fields, by its ID or its name, from any site", async () => {
   const { id } = await createForm()
-  const form = { id, name: 'contact', label: 'Contact us', version: 1, fields: contactFields, open: true }
+  // With its embed and times, and without who made it, which only those who can see people get
+  const form = {
+    id,
+    name: 'contact',
+    label: 'Contact us',
+    version: 1,
+    fields: contactFields,
+    open: true,
+    embed: expect.stringContaining(`/v1/forms/${id}/submissions`),
+    createdAt: expect.any(String),
+    updatedAt: expect.any(String),
+  }
 
   const byId = await visit(`/v1/forms/${id}`, { headers: { origin: 'https://example.org' } })
   expect(await byId.json()).toEqual({ data: form })
@@ -430,7 +441,7 @@ test('believes X-Forwarded-For from the proxies sorlo.config.ts lists too, every
 
 test('the embed HTML posts every field it shows to the form, by its ID', async () => {
   const { id, embed } = await createForm()
-  expect(embed).toContain(`<form method="post" action="http://localhost/v1/forms/${id}">`)
+  expect(embed).toContain(`<form method="post" action="http://localhost/v1/forms/${id}/submissions">`)
   expect(embed).toContain('<p>We reply within a day.</p>')
   expect(embed).toContain('<input type="email" id="sorlo-fld_email" name="email" required>')
   expect(embed).toContain('<label><input type="checkbox" name="topics" value="sales"> Sales</label>')
@@ -529,8 +540,13 @@ test('turns away a post with more than 1,000 list items in all, at any depth, be
   // items, and objects nested as deep hold none
   const deep = async (open: string, inside: string, close: string) => {
     const body = `{"guests":${open.repeat(100_000)}${inside}${close.repeat(100_000)}}`
-    return (await visit('/v1/forms/contact', { method: 'POST', headers: { 'content-type': 'application/json' }, body }))
-      .status
+    return (
+      await visit('/v1/forms/contact/submissions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body,
+      })
+    ).status
   }
   expect(await deep('[', '', ']')).toBe(413)
   expect(await deep('{"a":', '1', '}')).toBe(422)

@@ -1,6 +1,6 @@
 import { expandedType, form, media, relationship, shared } from '../src/fields'
 import { chatMessageSchema, chatTitleSchema, maxAttached, mediaSchema } from '../src/schemas'
-import { ContentType, GroupsContext, PageView, TypesContext, api, errorMessage, pluginInputs, shortDate } from './api'
+import { ContentType, GroupsContext, PageView, TypesContext, cms, errorMessage, pluginInputs, shortDate } from './api'
 import { Chat, ChatFile, ChatMessage, Proposal, SharedChat, editing, useAssistant } from './chat'
 import { compare, compareParent, compareTypes, linksOf } from './compare'
 import { useLinkNames } from './fields'
@@ -1408,11 +1408,12 @@ export function ChatPage({ query }: { query: string }) {
     if (assistant.chats.some((chat) => chat.id === id)) return void assistant.open(id)
     // A chat that isn't among the person's own may be someone else's, which never becomes theirs to write in
     let gone = false
-    api('GET', `/chats/${id}`)
-      .then(({ body }) => {
+    cms.chats
+      .get<SharedChat>(id)
+      .then((chat) => {
         if (gone) return
-        if (body.data.user.id === assistant.me) assistant.open(id)
-        else setShared(body.data)
+        if (chat.user.id === assistant.me) assistant.open(id)
+        else setShared(chat)
       })
       .catch(() => void (gone || assistant.open(id)))
     return () => void (gone = true)

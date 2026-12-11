@@ -29,7 +29,7 @@ beforeEach(async () => {
 
 const send = async (method: string, path: string, body?: unknown, to = app) => {
   const headers: Record<string, string> = { cookie, origin: 'http://localhost', 'content-type': 'application/json' }
-  const response = await to.request(`/api${path}`, { method, headers, body: JSON.stringify(body) })
+  const response = await to.request(`/v1${path}`, { method, headers, body: JSON.stringify(body) })
   return { status: response.status, body: await response.json() }
 }
 
@@ -184,7 +184,7 @@ test('shared groups need a session, and are read-only without the site project f
     ['PUT', '/groups/seo'],
     ['DELETE', '/groups/seo'],
   ]) {
-    const response = await app.request(`/api${path}`, { method, headers: { origin: 'http://localhost' } })
+    const response = await app.request(`/v1${path}`, { method, headers: { origin: 'http://localhost' } })
     expect(response.status).toBe(401)
   }
 

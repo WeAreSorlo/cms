@@ -1,6 +1,6 @@
 import { createApp } from '../src/app'
 import { flattenValidationReport } from '../src/core'
-import { createApiKey } from '../src/delivery'
+import { createApiKey } from '../src/keys'
 import { db, url } from './database'
 import { setUp, types } from './fixtures'
 import { execFile } from 'node:child_process'
@@ -30,7 +30,7 @@ const send = async (method: string, path: string, body?: unknown) => {
   // Browsers send an Origin header with every POST, PUT and DELETE, which the CSRF check needs
   const headers: Record<string, string> = { cookie, origin: 'http://localhost' }
   if (body !== undefined) headers['content-type'] = 'application/json'
-  const response = await app.request(`/api${path}`, { method, headers, body: JSON.stringify(body) })
+  const response = await app.request(`/v1${path}`, { method, headers, body: JSON.stringify(body) })
   return { status: response.status, body: response.status === 204 ? null : await response.json() }
 }
 
@@ -67,15 +67,15 @@ const deliver = async (path: string, token = key) => {
 
 // The uris of the live pages, in order
 const liveUris = async () =>
-  (await deliver(`/entries/docs?order=${encodeURIComponent('{"uri":"asc"}')}`)).body.data.map(
+  (await deliver(`/types/docs/entries?order=${encodeURIComponent('{"uri":"asc"}')}`)).body.data.map(
     (entry: { uri: string }) => entry.uri,
   )
 
 test('publishing copies the draft to the live site, which keeps it as the draft changes, until it is unpublished', async () => {
   const draft = await post('Hello')
   expect(draft).toMatchObject({ status: 'draft', publishedAt: null, publishedVersion: null })
-  expect((await deliver(`/entries/blog/${draft.id}`)).status).toBe(404)
-  expect((await deliver('/entries/blog')).body.data).toEqual([])
+  expect((await deliver(`/entries/${draft.id}`)).status).toBe(404)
+  expect((await deliver('/types/blog/entries')).body.data).toEqual([])
 
   // Publish saves what it's sent first, as a new version, and makes that the live copy
   const published = await save('blog', { title: 'Hello world', slug: 'hello' }, { id: draft.id, publish: true })
@@ -86,14 +86,14 @@ test('publishing copies the draft to the live site, which keeps it as the draft 
     values: { title: 'Hello world' },
   })
   const { archivedAt, createdBy, updatedBy, status, version, publishedVersion, ...delivered } = published
-  expect((await deliver(`/entries/blog/${draft.id}`)).body.data).toEqual(delivered)
+  expect((await deliver(`/entries/${draft.id}`)).body.data).toEqual(delivered)
 
   // A draft save leaves the live copy as it was, its updatedAt included
   const changed = await save('blog', { title: 'Hello again', slug: 'hello' }, { id: draft.id })
   expect(changed).toMatchObject({ status: 'changed', publishedVersion: 2, publishedAt: published.publishedAt })
   expect(changed.updatedAt).not.toBe(published.updatedAt)
-  expect((await deliver(`/entries/blog/${draft.id}`)).body.data).toEqual(delivered)
-  expect((await deliver('/entries/blog/slug/hello')).body.data.values.title).toBe('Hello world')
+  expect((await deliver(`/entries/${draft.id}`)).body.data).toEqual(delivered)
+  expect((await deliver('/types/blog/entries/slug/hello')).body.data.values.title).toBe('Hello world')
 
   // Unpublishing takes the live copy down and keeps the draft, and doing it again changes nothing
   const unpublished = await send('POST', `/entries/${draft.id}/unpublish`)
@@ -103,13 +103,13 @@ test('publishing copies the draft to the live site, which keeps it as the draft 
     publishedVersion: null,
     values: { title: 'Hello again' },
   })
-  expect((await deliver(`/entries/blog/${draft.id}`)).status).toBe(404)
+  expect((await deliver(`/entries/${draft.id}`)).status).toBe(404)
   expect((await send('POST', `/entries/${draft.id}/unpublish`)).status).toBe(200)
 
   // A new entry can go live as it's created
   const created = await post('Second', true)
   expect(created).toMatchObject({ status: 'published', publishedVersion: 1 })
-  expect((await deliver('/entries/blog/slug/second')).body.data.id).toBe(created.id)
+  expect((await deliver('/types/blog/entries/slug/second')).body.data.id).toBe(created.id)
 })
 
 test('a draft can be saved unfinished, but a publish runs every check, and saves nothing when one fails', async () => {
@@ -130,11 +130,11 @@ test('a draft can be saved unfinished, but a publish runs every check, and saves
     body: { isValid: false },
   })
   expect((await send('GET', `/entries/${entry.id}/versions`)).body.data).toHaveLength(1)
-  expect((await send('GET', `/entries/${entry.id}`)).body.data).toMatchObject({
+  expect((await send('GET', `/entries/${entry.id}?status=draft&values=stored`)).body.data).toMatchObject({
     status: 'draft',
     values: { title: 'Hello' },
   })
-  expect((await deliver(`/entries/blog/${entry.id}`)).status).toBe(404)
+  expect((await deliver(`/entries/${entry.id}`)).status).toBe(404)
 })
 
 test('a publish replies 422 on the slug when a live entry keeps it, though its draft has moved on', async () => {
@@ -150,8 +150,8 @@ test('a publish replies 422 on the slug when a live entry keeps it, though its d
 
   await publish(await save('blog', { title: 'Hello', slug: 'hello-2' }, { id: first.id }))
   await publish(second)
-  expect((await deliver('/entries/blog/slug/hello')).body.data.id).toBe(second.id)
-  expect((await deliver('/entries/blog/slug/hello-2')).body.data.id).toBe(first.id)
+  expect((await deliver('/types/blog/entries/slug/hello')).body.data.id).toBe(second.id)
+  expect((await deliver('/types/blog/entries/slug/hello-2')).body.data.id).toBe(first.id)
 
   // The database stops two live entries sharing one, should a publish get past the check
   await expect(
@@ -177,8 +177,11 @@ test('a page goes live only under a live parent, and unpublishing takes the live
   // The drafts stay as they were
   expect((await send('POST', `/entries/${install.id}/unpublish`)).body.data.status).toBe('draft')
   expect(await liveUris()).toEqual(['guide'])
-  expect((await send('GET', `/entries/${linux.id}`)).body.data).toMatchObject({ status: 'draft', archivedAt: null })
-  expect((await deliver('/entries/docs/uri/guide/install/linux')).status).toBe(404)
+  expect((await send('GET', `/entries/${linux.id}?status=draft&values=stored`)).body.data).toMatchObject({
+    status: 'draft',
+    archivedAt: null,
+  })
+  expect((await deliver('/types/docs/entries/uri/guide/install/linux')).status).toBe(404)
 })
 
 test('archiving takes an entry and the pages under it off the live site, and restoring gives back drafts', async () => {
@@ -190,11 +193,17 @@ test('archiving takes an entry and the pages under it off the live site, and res
 
   await send('POST', `/entries/${guide.id}/archive`)
   expect(await liveUris()).toEqual([])
-  expect((await send('GET', `/entries/${faq.id}`)).body.data).toMatchObject({ archivedAt: null, status: 'draft' })
+  expect((await send('GET', `/entries/${faq.id}?status=draft&values=stored`)).body.data).toMatchObject({
+    archivedAt: null,
+    status: 'draft',
+  })
 
   const restored = await send('POST', `/entries/${guide.id}/restore`)
   expect(restored.body.data).toMatchObject({ archivedAt: null, status: 'draft', publishedVersion: null })
-  expect((await send('GET', `/entries/${install.id}`)).body.data).toMatchObject({ archivedAt: null, status: 'draft' })
+  expect((await send('GET', `/entries/${install.id}?status=draft&values=stored`)).body.data).toMatchObject({
+    archivedAt: null,
+    status: 'draft',
+  })
   expect(await liveUris()).toEqual([])
 
   await publish(guide)
@@ -208,11 +217,13 @@ test("a page's live uri comes from its live parents, so a new slug or parent rea
 
   const handbook = await save('docs', { title: 'Guide', slug: 'handbook' }, { id: guide.id })
   expect(await liveUris()).toEqual(['guide', 'guide/install'])
-  expect((await send('GET', `/entries/${install.id}`)).body.data.uri).toBe('handbook/install')
+  expect((await send('GET', `/entries/${install.id}?status=draft&values=stored`)).body.data.uri).toBe(
+    'handbook/install',
+  )
 
   await publish(handbook)
   expect(await liveUris()).toEqual(['handbook', 'handbook/install'])
-  expect((await deliver('/entries/docs/uri/handbook/install')).body.data.id).toBe(install.id)
+  expect((await deliver('/types/docs/entries/uri/handbook/install')).body.data.id).toBe(install.id)
 
   // A page can't be under itself on the live site, so swapping two pages publishes the new parent first
   const top = await save('docs', install.values, { id: install.id, parentId: null })
@@ -228,7 +239,7 @@ test("a page's live uri comes from its live parents, so a new slug or parent rea
 test('a type without drafts publishes every save, after every check, and its entries are live until archived', async () => {
   const settings = createApp(db, new Map([...types, ['home', { ...types.get('home')!, drafts: false }]]))
   const request = async (method: string, path: string, body?: unknown) => {
-    const response = await settings.request(`/api${path}`, {
+    const response = await settings.request(`/v1${path}`, {
       method,
       headers: { cookie, origin: 'http://localhost', 'content-type': 'application/json' },
       body: JSON.stringify(body),
@@ -243,14 +254,14 @@ test('a type without drafts publishes every save, after every check, and its ent
 
   const saved = await request('PUT', `/entries/${id}`, { values: { headline: 'Hello' } })
   expect(saved.body.data).toMatchObject({ status: 'published', publishedVersion: 1 })
-  expect((await deliver('/entries/home')).body.data).toMatchObject([{ id, values: { headline: 'Hello' } }])
+  expect((await deliver('/types/home/entries')).body.data).toMatchObject([{ id, values: { headline: 'Hello' } }])
 
   expect(await request('POST', `/entries/${id}/unpublish`)).toEqual({
     status: 409,
     body: { message: "Homepage has no drafts, so its entries are live until they're archived." },
   })
   expect((await request('POST', `/entries/${id}/archive`)).body.data.status).toBe('draft')
-  expect((await deliver('/entries/home')).body.data).toEqual([])
+  expect((await deliver('/types/home/entries')).body.data).toEqual([])
 })
 
 test('moving a page among its siblings changes the live order at once', async () => {
@@ -258,10 +269,10 @@ test('moving a page among its siblings changes the live order at once', async ()
   await send('PUT', `/entries/${c.id}/position`, { position: 0 })
 
   const order = encodeURIComponent('{"position":"asc"}')
-  const live = (await deliver(`/entries/docs?order=${order}`)).body.data
+  const live = (await deliver(`/types/docs/entries?order=${order}`)).body.data
   expect(live.map((entry: { slug: string }) => entry.slug)).toEqual(['c', 'a', 'b'])
   // It isn't a draft change, so nothing waits to be published
-  expect((await send('GET', `/entries/${c.id}`)).body.data.status).toBe('published')
+  expect((await send('GET', `/entries/${c.id}?status=draft&values=stored`)).body.data.status).toBe('published')
 })
 
 test('a preview key reads drafts with status=draft, with links to drafts, and other keys get a 403', async () => {
@@ -272,32 +283,33 @@ test('a preview key reads drafts with status=draft, with links to drafts, and ot
   const old = await post('Old', true)
   await send('POST', `/entries/${old.id}/archive`)
 
-  expect(await deliver('/entries/blog?status=draft')).toEqual({
+  expect(await deliver('/types/blog/entries?status=draft')).toEqual({
     status: 403,
     body: { message: "This key can't read drafts. Make one that can with sorlo make:api-key --preview." },
   })
-  expect((await deliver(`/entries/blog/${live.id}?status=draft`)).status).toBe(403)
-  expect((await deliver('/media?status=draft')).status).toBe(403)
-  expect(await deliver('/entries/blog?status=live', previewKey)).toEqual({
+  expect((await deliver(`/entries/${live.id}?status=draft`)).status).toBe(403)
+  expect(await deliver('/types/blog/entries?status=live', previewKey)).toEqual({
     status: 400,
     body: { message: 'status must be published or draft.' },
   })
 
-  // Without status=draft, a preview key reads what's live like any key. Archived entries are left out either way.
+  // Without status=draft, a preview key reads what's live like any key. Lists and slugs leave archived entries out
+  // either way, and a draft read by its id says it's archived.
   const titles = async (query = '') =>
-    (await deliver(`/entries/blog${query}`, previewKey)).body.data.map((entry: any) => entry.values.title)
+    (await deliver(`/types/blog/entries${query}`, previewKey)).body.data.map((entry: any) => entry.values.title)
   expect(await titles()).toEqual(['Live'])
   expect(await titles('?status=draft')).toEqual(['Live, edited', 'Draft'])
 
-  const found = (await deliver(`/entries/blog/${draft.id}?status=draft`, previewKey)).body.data
+  const found = (await deliver(`/entries/${draft.id}?status=draft`, previewKey)).body.data
   expect(found).toMatchObject({ id: draft.id, publishedAt: null, values: { title: 'Draft' } })
-  expect((await deliver('/entries/blog/slug/draft?status=draft', previewKey)).body.data.id).toBe(draft.id)
-  expect((await deliver(`/entries/blog/${old.id}?status=draft`, previewKey)).status).toBe(404)
+  expect((await deliver('/types/blog/entries/slug/draft?status=draft', previewKey)).body.data.id).toBe(draft.id)
+  expect((await deliver(`/entries/${old.id}?status=draft`, previewKey)).body.data.archivedAt).not.toBeNull()
+  expect((await deliver('/types/blog/entries/slug/old?status=draft', previewKey)).status).toBe(404)
 
   // Links go to live entries only, or in a preview, to drafts
   const author = async (query = '') =>
-    (await deliver(`/entries/blog/${live.id}?with=${encodeURIComponent('["author"]')}${query}`, previewKey)).body.data
-      .values.author
+    (await deliver(`/entries/${live.id}?with=${encodeURIComponent('["author"]')}${query}`, previewKey)).body.data.values
+      .author
   expect(await author()).toBeNull()
   expect(await author('&status=draft')).toMatchObject({ id: ada.id, publishedAt: null, values: { name: 'Ada' } })
 })
@@ -319,8 +331,8 @@ test('sorlo make:api-key --preview makes a key that can read drafts', async () =
 
     const preview = await made(['--preview'])
     expect(preview.stdout).toContain('Created the preview key Previews. It can read drafts, so keep it on a server.')
-    expect((await deliver('/entries/blog?status=draft', preview.key)).status).toBe(200)
-    expect((await deliver('/entries/blog?status=draft', (await made([])).key)).status).toBe(403)
+    expect((await deliver('/types/blog/entries?status=draft', preview.key)).status).toBe(200)
+    expect((await deliver('/types/blog/entries?status=draft', (await made([])).key)).status).toBe(403)
   } finally {
     await rm(dir, { recursive: true })
   }

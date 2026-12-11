@@ -1,11 +1,9 @@
-import type { Storage, VersionOptions } from '.'
+import type { VersionOptions } from '.'
+import { type ApiEnv, bearerOf, origin } from './access'
+import { inProcess } from './client'
 import type { ContentMigrationFile } from './content'
 import { inputs, pickValues, validateServerValues } from './core'
 import { Database, isUuid, uuidv7 } from './db'
-import { bearerOf, markUsed } from './delivery'
-import type { AdminEnv } from './entries'
-import type { SiteHooks } from './hooks'
-import { origin } from './media'
 import { hashToken } from './passwords'
 import { tokenSchema, tokenScopes, tokenScopesField } from './schemas'
 import { callTool, instructions, tools } from './tools'
@@ -26,7 +24,7 @@ import { createRequire } from 'node:module'
 const { version } = createRequire(import.meta.url)('../package.json')
 
 // A token as the admin API returns it. Only the reply that makes it holds the token itself, since only its hash is kept.
-const toToken = (row: {
+export const toToken = (row: {
   id: string
   name: string
   scopes: Array<string>
@@ -52,7 +50,7 @@ const scopesOf = (sent: Array<string> = []) =>
 // doesn't exist does. Revoking a token marks it revoked, so it's refused from then on, and the versions saved through
 // it keep its name. Publish changes is on offer only where the site allows it.
 export function tokenRoutes(db: Kysely<Database>, publish = false) {
-  const app = new Hono<AdminEnv>()
+  const app = new Hono<ApiEnv>()
 
   app.get('/tokens', async (c) => {
     const rows = await db
@@ -141,52 +139,36 @@ export function mcpRoutes(
   db: Kysely<Database>,
   types: Map<string, ContentType>,
   migrations: () => Promise<Record<string, ContentMigrationFile>>,
-  versions?: VersionOptions,
-  storage?: Storage,
-  publish = false,
-  // The site's hooks, which tokens' saves and publishes run
-  hooks?: SiteHooks,
+  versions: VersionOptions | undefined,
+  // The CMS's own app, which the tools go through, with the SDK in this process, as the token
+  api: Pick<Hono<any>, 'request'>,
 ) {
-  const app = new Hono()
+  const app = new Hono<ApiEnv>()
 
   app.all('/mcp', async (c) => {
-    const sent = bearerOf(c)
-    const found =
-      sent &&
-      (await db
-        .selectFrom('personal_tokens')
-        .innerJoin('users', 'users.id', 'personal_tokens.user_id')
-        .select(['personal_tokens.id as token', 'personal_tokens.scopes', 'users.id', 'users.email', 'users.name'])
-        .where('token_hash', '=', hashToken(sent))
-        .where('revoked_at', 'is', null)
-        .executeTakeFirst())
-
+    const { kind, user, id: token, allowed } = c.var.principal
     // A plain bearer challenge, naming no OAuth metadata, since the CMS has no OAuth for MCP and
     // a client that does OAuth would go looking for it
-    if (!found) {
-      c.header('WWW-Authenticate', sent ? 'Bearer error="invalid_token"' : 'Bearer')
+    if (kind !== 'token' || !user || !token) {
+      c.header('WWW-Authenticate', bearerOf(c) ? 'Bearer error="invalid_token"' : 'Bearer')
       return c.json({ message: 'Unauthenticated.' }, 401)
     }
-    await markUsed(db, 'personal_tokens', found.token)
 
     if (c.req.method !== 'POST') {
       c.header('Allow', 'POST')
       return c.json({ message: 'Method Not Allowed' }, 405)
     }
 
-    const { token, scopes, ...user } = found
-    const writes = scopes.includes('drafts')
+    const writes = allowed.has('entries.update')
     // Only while the site allows it, so turning it off stops every token publishing at once
-    const publishes = writes && publish && scopes.includes('publish')
+    const publishes = allowed.has('entries.publish')
     const context = {
+      cms: inProcess(api, { principal: c.var.principal }, origin(c)),
       db,
       types,
       migrations,
       user,
-      origin: origin(c),
       versions,
-      storage,
-      hooks,
       ...(writes && { writes: { token, ...(publishes && { publish: true }) } }),
     }
     const access = publishes ? 'publish' : writes ? 'drafts' : 'read'

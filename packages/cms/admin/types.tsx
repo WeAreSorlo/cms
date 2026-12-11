@@ -1,6 +1,6 @@
 import { collapseUses, mapFields } from '../src/fields'
 import { typeSchema } from '../src/schemas'
-import { ContentType, SharedGroup, api, errorMessage, navigation, usePageView } from './api'
+import { ContentType, SharedGroup, cms, errorMessage, navigation, reportOf, usePageView } from './api'
 import { useBeside } from './chat'
 import { toJson } from './compare'
 import { iconInput, useInputs } from './fields'
@@ -248,27 +248,28 @@ export function TypeEditor({
     act('save', async () => {
       if (!settingsForm.current?.validate().isValid) return showInvalid()
       const body = { ...settings, fields, ...(base && { loaded: base }) }
-      const { status, body: reply } = type
-        ? await api('PUT', `/types/${type.name}`, body)
-        : await api('POST', '/types', body)
+      try {
+        const reply = type ? await cms.types.update(type.name, body) : await cms.types.create(body)
 
-      if (status === 422) {
-        settingsForm.current.applyReport(reply)
-        fieldsForm.current?.applyReport(reply)
+        // The migration it wrote stays on the page, since it names a file to check and may have TODOs. Its notes come
+        // as text, which the SDK's TypeMigration doesn't say.
+        const { file, notes } = reply.migration
+        const saved = file
+          ? { message: `Saved, with the migration migrations/${file}.`, migration: true, notes }
+          : { message: 'Saved. No entries need a migration.', notes }
+        toast('Saved')
+        setBase(reply.data)
+        await onSaved()
+        if (reply.data.name === type?.name) return setResult(saved)
+        flash = saved
+        location.hash = `#/schema/${reply.data.name}`
+      } catch (error) {
+        const report = reportOf(error)
+        if (!report) throw error
+        settingsForm.current.applyReport(report)
+        fieldsForm.current?.applyReport(report)
         return showInvalid()
       }
-
-      // The migration it wrote stays on the page, since it names a file to check and may have TODOs
-      const { file, notes } = reply.migration
-      const saved = file
-        ? { message: `Saved, with the migration migrations/${file}.`, migration: true, notes }
-        : { message: 'Saved. No entries need a migration.', notes }
-      toast('Saved')
-      setBase(reply.data)
-      await onSaved()
-      if (reply.data.name === type?.name) return setResult(saved)
-      flash = saved
-      location.hash = `#/schema/${reply.data.name}`
     })
 
   // It asks before the action starts, so the question's dialog hands focus back to Delete
@@ -282,7 +283,7 @@ export function TypeEditor({
     })
     if (!sure) return
     act('delete', async () => {
-      await api('DELETE', `/types/${type!.name}`)
+      await cms.types.delete(type!.name)
       toast('Deleted')
       await onSaved()
       location.hash = '#/schema'

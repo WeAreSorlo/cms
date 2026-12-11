@@ -8,7 +8,7 @@ import { tools } from '../src/tools'
 import { typeSaver } from '../src/typeEditor'
 import { type ContentType, type SharedGroup, loadSchema } from '../src/types'
 import { db } from './database'
-import { authors, blog, setUp } from './fixtures'
+import { authors, blog, setUp, toolContext } from './fixtures'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { existsSync } from 'node:fs'
@@ -129,12 +129,12 @@ async function scripted(script: Array<Step>, { editor = true, snapshot = true } 
 
 const admin = async (app: App, method: string, path: string, body?: unknown) => {
   const headers = { cookie, origin: 'http://localhost', 'content-type': 'application/json' }
-  const response = await app.request(`/api${path}`, { method, headers, body: JSON.stringify(body) })
+  const response = await app.request(`/v1${path}`, { method, headers, body: JSON.stringify(body) })
   return { status: response.status, body: response.status === 204 ? null : await response.json() }
 }
 
 async function ask(app: App, chat: string, text: string, page?: Record<string, unknown>) {
-  const response = await app.request(`/api/chats/${chat}/messages`, {
+  const response = await app.request(`/v1/chats/${chat}/messages`, {
     method: 'POST',
     headers: { cookie, origin: 'http://localhost', 'content-type': 'application/json' },
     body: JSON.stringify({ text, page }),
@@ -663,7 +663,7 @@ test('the type editor says what "this" means, and Apply refuses without the type
   const tool = tools.find((each) => each.name === 'list_field_types')!
   await expect(
     tool.run(
-      { db, types: live.types, migrations: async () => ({}), user: { id: '', email: '', name: '' }, origin: '' },
+      toolContext(createApp(db, live.types), { id: '', email: '', name: '' }, undefined, { types: live.types }),
       {},
     ),
   ).rejects.toThrow('Content types can only be changed in development, with sorlo dev. Their changes ship through git.')

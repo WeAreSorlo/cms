@@ -8,27 +8,29 @@ import type {
   Storage,
   VersionOptions,
 } from '.'
+import { type ApiEnv, allow, bearerOf, can, principals } from './access'
 import type { AiProvider } from './ai'
 import { automationRoutes } from './automations'
 import { chatRoutes } from './chats'
 import { type ContentMigrationFile, loadContentMigrations } from './content'
 import { Database } from './db'
-import { apiKey, deliveryRoutes, keyRoutes } from './delivery'
-import { AdminEnv, checkPreviews, entryRoutes } from './entries'
+import { checkPreviews, entryRoutes } from './entries'
 import { formRoutes, proxyList, publicFormRoutes } from './forms'
 import { type HookSettings, Refusal } from './hooks'
+import { keyRoutes } from './keys'
 import { mcpRoutes, tokenRoutes } from './mcp'
 import { mediaRoutes } from './media'
 import { hashToken } from './passwords'
 import { migrationRoutes } from './runMigrations'
-import { hookRuntime } from './sorlo'
+import { connectHooks, hookRuntime } from './sorlo'
 import { EditorDirs, typeRoutes, typeSaver } from './typeEditor'
 import type { ContentType, SharedGroup } from './types'
 import { typesFile } from './typescript'
-import { FirstAccount, markActive, peopleLimits, sessionCookie, sessionRoutes, userRoutes } from './users'
+import { FirstAccount, peopleLimits, sessionCookie, sessionRoutes, userRoutes } from './users'
 import { serveStatic } from '@hono/node-server/serve-static'
-import { Hono, MiddlewareHandler } from 'hono'
+import { Hono } from 'hono'
 import { deleteCookie, getCookie } from 'hono/cookie'
+import { cors } from 'hono/cors'
 import { csrf } from 'hono/csrf'
 import { HTTPException } from 'hono/http-exception'
 import { logger } from 'hono/logger'
@@ -114,8 +116,15 @@ export function createApp(
   const { depth = 2, maxDepth = 5, maxLinks = 2000 } = delivery ?? {}
   const publish = typeof mcp === 'object' && mcp.publish === true
   checkPreviews(previews, types)
-  const hooks = hookRuntime(hookSettings, { db, types, migrations, versions })
-  const app = new Hono<AdminEnv>()
+  const hooks = hookRuntime(hookSettings, types)
+  const app = new Hono<ApiEnv>()
+  connectHooks(hooks, app)
+
+  // The database each request goes through: the CMS's own requests can bring a write's transaction
+  app.use(async (c, next) => {
+    c.set('db', c.env?.sorlo?.db ?? db)
+    await next()
+  })
   // The type editor's saves, which its routes and the assistant's Apply share, so they take turns
   const saver = editor && typeSaver(db, types, groups, editor)
 
@@ -123,7 +132,7 @@ export function createApp(
   // seconds
   if (log) {
     const lines = logger()
-    app.use((c, next) => (c.req.path === '/health' ? next() : lines(c, next)))
+    app.use((c, next) => (c.req.path === '/health' || c.env?.sorlo ? next() : lines(c, next)))
   }
 
   // Emailed links start from the site's address, never a request's Host header, which can say anything
@@ -156,9 +165,27 @@ export function createApp(
     return c.json({ message: 'Server Error' }, 500)
   })
 
-  // Sessions live in a cookie, so refuse form posts from other sites to the admin API. Other sites' forms post to the
-  // public form routes, which take no cookie.
-  app.use('/api/*', csrf())
+  // Sessions live in a cookie, so refuse form posts from other sites that would act as the session: not those sending a
+  // token or key, which act as it rather than the cookie, nor the submissions other sites' forms post, which act as no
+  // one, nor the CMS's own requests in its process
+  const sameSite = csrf()
+  const submission = /^\/v1\/forms\/[^/]+\/submissions$/
+  app.use('/v1/*', (c, next) =>
+    c.env?.sorlo || bearerOf(c) || (c.req.method === 'POST' && submission.test(c.req.path))
+      ? next()
+      : sameSite(c, next),
+  )
+
+  // Who each request acts as, from its personal token, API key or session cookie
+  const resolving = principals(db, { tokens: !!mcp, publish })
+  app.use('/v1/*', resolving)
+  app.use('/mcp', resolving)
+
+  // Any site's JavaScript can read the content, unless sorlo.config.ts names the sites that can. Ahead of the routes, as
+  // a browser asks first without a key. Keys go in a header, never a cookie, so a site gets nothing a visitor's session
+  // could give. The form routes allow their own sites.
+  const crossSite = cors({ origin: delivery?.origins ?? '*', allowMethods: ['GET'] })
+  app.use('/v1/*', (c, next) => (c.req.path.startsWith('/v1/forms/') ? next() : crossSite(c, next)))
 
   app.get('/', (c) => c.redirect('/admin/'))
 
@@ -187,34 +214,16 @@ export function createApp(
   }
 
   // Sign in, make the first account, join with an invite, and ask for and use a reset link, which need no session
-  app.route('/api', sessionRoutes(db, people))
+  app.route('/v1', sessionRoutes(db, people))
 
-  // The user whose session cookie came with the request, marked as using the admin. Someone removed has no sessions
-  // left, since a removal deletes them and no session starts while one runs. It reads nothing the migration adding
-  // removal makes, so people can sign in to run it from the Migrations page.
-  const sessionUser = async (token: string | undefined) => {
-    const user =
-      token &&
-      (await db
-        .selectFrom('sessions')
-        .innerJoin('users', 'users.id', 'sessions.user_id')
-        .select(['users.id', 'users.email', 'users.name'])
-        .where('sessions.token_hash', '=', hashToken(token))
-        .where('sessions.expires_at', '>', new Date())
-        .executeTakeFirst())
-    // Only a record of when they were last here, which never fails a request, as it would while its migration waits
-    if (user) await markActive(db, user.id).catch(() => {})
-    return user
-  }
-
-  // The signed-in user
-  app.get('/api/session', async (c) => {
-    const user = await sessionUser(getCookie(c, sessionCookie))
-    return user ? c.json({ data: user }) : c.json({ message: 'Unauthenticated.' }, 401)
+  // The signed-in person
+  app.get('/v1/session', async (c) => {
+    if (c.var.principal.kind !== 'session') return c.json({ message: 'Unauthenticated.' }, 401)
+    return c.json({ data: c.var.user })
   })
 
   // Sign out
-  app.delete('/api/session', async (c) => {
+  app.delete('/v1/session', async (c) => {
     const token = getCookie(c, sessionCookie)
     if (token) await db.deleteFrom('sessions').where('token_hash', '=', hashToken(token)).execute()
 
@@ -222,29 +231,18 @@ export function createApp(
     return c.body(null, 204)
   })
 
-  // The rest of the admin API needs a session
-  const signedIn: MiddlewareHandler<AdminEnv> = async (c, next) => {
-    const user = await sessionUser(getCookie(c, sessionCookie))
-    if (!user) return c.json({ message: 'Unauthenticated.' }, 401)
-    c.set('user', user)
-    await next()
-  }
-  app.use('/api/types/*', signedIn)
-  app.use('/api/groups/*', signedIn)
-  app.use('/api/entries/*', signedIn)
-  app.use('/api/media/*', signedIn)
-  app.use('/api/forms/*', signedIn)
-  app.use('/api/submissions/*', signedIn)
-  app.use('/api/automations/*', signedIn)
-  app.use('/api/keys/*', signedIn)
-  app.use('/api/migrations/*', signedIn)
-  app.use('/api/users/*', signedIn)
-  app.use('/api/invites/*', signedIn)
-  app.use('/api/account/*', signedIn)
-  if (mcp) app.use('/api/tokens/*', signedIn)
-  if (ai) app.use('/api/chats/*', signedIn)
+  // The areas that each need one permission throughout
+  app.use('/v1/groups/*', allow('typeEditor'))
+  app.use('/v1/migrations/*', allow('migrations'))
+  app.use('/v1/automations/*', allow('automations'))
+  app.use('/v1/keys/*', allow('keys'))
+  app.use('/v1/users/*', allow('people'))
+  app.use('/v1/invites/*', allow('people'))
+  app.use('/v1/account/*', allow('account'))
+  if (mcp) app.use('/v1/tokens/*', allow('tokens'))
+  if (ai) app.use('/v1/chats/*', allow('chats'))
   app.route(
-    '/api',
+    '/v1',
     typeRoutes(types, groups, saver, {
       mcp: !!mcp && { publish },
       ai: !!ai,
@@ -252,10 +250,10 @@ export function createApp(
       previews: Object.keys(previews).filter((name) => previews[name] != null),
     }),
   )
-  app.route('/api', entryRoutes(db, types, migrations, versions, previews, hooks))
+  app.route('/v1', entryRoutes(types, migrations, versions, previews, hooks, { depth, maxDepth, maxLinks }))
   // Migrations run from the admin only where the type editor is, in sorlo dev
   app.route(
-    '/api',
+    '/v1',
     migrationRoutes(db, types, {
       dir: siteMigrations,
       runnable: !!editor,
@@ -264,31 +262,31 @@ export function createApp(
       hooks,
     }),
   )
-  app.route('/api', formRoutes(db, hooks))
-  app.route('/api', automationRoutes(db, types))
-  app.route('/api', keyRoutes(db))
-  app.route('/api', userRoutes(db, people))
-  if (storage) app.route('/', mediaRoutes(db, storage, media, hooks))
+  // The submissions first, as their cross-site headers cover reading forms too
+  app.route('/v1', publicFormRoutes(forms, trusted, hooks))
+  app.route('/v1', formRoutes(hooks))
+  app.route('/v1', automationRoutes(db, types))
+  app.route('/v1', keyRoutes(db))
+  app.route('/v1', userRoutes(db, people))
+  app.route('/', mediaRoutes(storage, media, hooks))
 
-  // AI clients read the site's content as a person, with a token that person made
+  // AI clients work with the site's content as a person, with a token that person made
   if (mcp) {
-    app.route('/api', tokenRoutes(db, publish))
-    app.route('/', mcpRoutes(db, types, migrations, versions, storage, publish, hooks))
+    app.route('/v1', tokenRoutes(db, publish))
+    app.route('/', mcpRoutes(db, types, migrations, versions, app))
   }
 
-  // The admin's assistant reads the same way, with the site's own model
-  if (ai) app.route('/api', chatRoutes(db, types, migrations, ai, versions, storage, saver, hooks))
+  // The admin's assistant does the same, with the site's own model
+  if (ai) app.route('/v1', chatRoutes(db, types, migrations, ai, versions, storage, saver, app))
 
-  app.route('/v1', deliveryRoutes(db, types, { depth, maxDepth, maxLinks, origins: delivery?.origins }))
-  app.route('/v1', publicFormRoutes(db, forms, trusted, hooks))
-
-  // What the delivery API returns and the forms take, as TypeScript, for `npx sorlo types pull`, to keys with the types
-  // scope. Made for each request, since the type editor can change the types, and the admin the forms.
-  const typesKey = apiKey(db, 'types', "This key can't pull types. Make one that can with sorlo make:api-key --types.")
-  app.get('/types', typesKey, async (c) => {
+  // What the API returns and the forms take, as TypeScript, for `npx sorlo types pull`. Made for each request, since
+  // the type editor can change the types, and the admin the forms.
+  app.get('/v1/types.ts', async (c) => {
+    can(c, 'types')
     const found = await db.selectFrom('forms').select(['name', 'fields']).orderBy('name').execute()
     return c.text(typesFile(types, depth, found, groups))
   })
 
-  return app
+  // With the site's hooks, which sorlo import and migrate run their writes' hooks with
+  return Object.assign(app, { hooks })
 }

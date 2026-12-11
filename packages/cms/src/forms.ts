@@ -1,13 +1,11 @@
 import type { FormOptions } from '.'
+import { type ApiEnv, can, onlyPeople, origin, peopleFor, userId, writeOf } from './access'
 import { networkList } from './actions'
 import { flattenValidationReport, inputs, isEmptyValue, pickValues, validateServerValues } from './core'
-import { Database, isUuid, uuidv7 } from './db'
-import { keyOf } from './delivery'
+import { Database, isUuid, transaction, uuidv7 } from './db'
 import { embedHtml, escapeHtml, honeypot, page } from './embed'
-import type { AdminEnv } from './entries'
 import { addEvents } from './events'
-import { Refusal, type SiteHooks, Write, refusedReport } from './hooks'
-import { origin } from './media'
+import { Refusal, type SiteHooks, refusedReport } from './hooks'
 import { SubmissionRow, listSubmissions, parseSubmissionQuery } from './query'
 import { formSchema } from './schemas'
 import { checkFormFields } from './types'
@@ -37,10 +35,10 @@ export const toForm = (row: FormRow) => ({
   open: row.open,
 })
 
-// A form as the admin API returns it, with HTML for pasting it into a page, which posts to it by its ID
-const toAdminForm = (row: FormRow, origin: string) => ({
+// A form as the API replies it, with HTML for pasting it into a page, which posts to it by its ID
+export const toAdminForm = (row: FormRow, origin: string) => ({
   ...toForm(row),
-  embed: embedHtml(row.fields, `${origin}/v1/forms/${row.id}`),
+  embed: embedHtml(row.fields, `${origin}/v1/forms/${row.id}/submissions`),
   createdBy: row.created_by,
   updatedBy: row.updated_by,
   createdAt: row.created_at,
@@ -119,14 +117,14 @@ export interface FormSaveOptions {
 // which the submissions from then on are checked against.
 export async function saveForm(
   db: Kysely<Database>,
-  user: string,
+  user: string | null,
   form: FormValues,
   id?: string,
   { id: newId, open, guard, during }: FormSaveOptions = {},
 ) {
   const saved = { name: form.name, label: form.label, fields: JSON.stringify(form.fields), updated_by: user }
   try {
-    const row = await db.transaction().execute(async (trx) => {
+    const row = await transaction(db, async (trx) => {
       const current = id
         ? await trx.selectFrom('forms').selectAll().where('id', '=', id).forUpdate().executeTakeFirst()
         : undefined
@@ -170,64 +168,109 @@ export async function saveForm(
     })
     return { row }
   } catch (error) {
+    const constraint = (error as { constraint?: string }).constraint
+    if (constraint === 'forms_pkey') throw new HTTPException(409, { message: 'A form with this id exists already.' })
     // Two saves can pass the name check at the same moment, and then the index stops the second
-    if ((error as { constraint?: string }).constraint !== 'forms_name_key') throw error
+    if (constraint !== 'forms_name_key') throw error
     return { report: { isValid: false, fields: { name: { isValid: false, messages: [nameTaken] } } } }
   }
 }
 
-// The admin API for forms and their submissions. Every route needs a session, which createApp checks.
-export function formRoutes(db: Kysely<Database>, hooks?: SiteHooks) {
-  const app = new Hono<AdminEnv>()
+// Forms and their submissions. Anyone reads a form by its ID or name, for rendering it.
+export function formRoutes(hooks?: SiteHooks) {
+  const app = new Hono<ApiEnv>()
 
-  const find = async (id: string) => {
+  // A form as a request reads it, with who made and changed it for those who can see people
+  const shown = (c: Context<ApiEnv>, row: FormRow) => peopleFor(c, toAdminForm(row, origin(c)))
+
+  const find = async (c: Context<ApiEnv>, id: string) => {
     const row = isUuid(id)
-      ? await db.selectFrom('forms').selectAll().where('id', '=', id).executeTakeFirst()
+      ? await c.var.db.selectFrom('forms').selectAll().where('id', '=', id).executeTakeFirst()
       : undefined
     if (!row) throw new HTTPException(404)
     return row
   }
 
-  // Create or change a form from its settings and fields
-  const save = async (c: Context<AdminEnv>, existing?: FormRow) => {
-    const checked = await checkForm(db, await c.req.json().catch(() => ({})), existing)
-    if (checked.report) return c.json(checked.report, 422)
-    const saved = await saveForm(db, c.var.user.id, checked.form, existing?.id)
-    if (saved.report) return c.json(saved.report, 422)
-    return c.json({ data: toAdminForm(saved.row, origin(c)) }, existing ? 200 : 201)
+  // Never-opened forms are AI's to change, since a page may show one that has been open
+  const tokenGuard = (c: Context<ApiEnv>) => (current: FormRow) => {
+    if (current.first_opened_at) {
+      onlyPeople(c, "It's been open, so a page may show it. Only a person changes it, on its page in the admin.")
+    }
   }
 
-  // Open a form to submissions, or close it, such as once its event is over
-  const opens = (open: boolean) => async (c: Context<AdminEnv>) => {
+  // Create or change a form from its settings and fields. A new form takes submissions unless it's made with open
+  // false, and one made through a token starts closed, for a person or a token that publishes to open. A new form can
+  // bring its own id, a UUID, such as one a proposal gave it, which replies 409 once it's taken.
+  const save = async (c: Context<ApiEnv>, existing?: FormRow) => {
+    can(c, 'forms.write')
+    const body = await c.req.json().catch(() => ({}))
+    if (!existing && body?.id !== undefined && !isUuid(body.id)) {
+      throw new HTTPException(400, { message: 'id must be a UUID.' })
+    }
+    const checked = await checkForm(c.var.db, body, existing)
+    if (checked.report) return c.json(checked.report, 422)
+    const token = c.var.principal.kind === 'token'
+    const saved = await saveForm(c.var.db, userId(c), checked.form, existing?.id, {
+      ...(!existing && body?.id && { id: (body.id as string).toLowerCase() }),
+      ...(!existing && (token || body?.open === false) && { open: false }),
+      ...(token && { guard: tokenGuard(c) }),
+    })
+    if (saved.report) return c.json(saved.report, 422)
+    return c.json({ data: shown(c, saved.row) }, existing ? 200 : 201)
+  }
+
+  // Open a form to submissions, or close it, such as once its event is over. A token opens only a form that has never
+  // been open, since a person who closed one did it for a reason, and never closes one.
+  const opens = (open: boolean) => async (c: Context<ApiEnv>) => {
+    can(c, 'forms.open')
+    if (!open) onlyPeople(c, 'Only a person closes a form, on its page in the admin.')
     const id = c.req.param('id')!
-    const row = isUuid(id)
-      ? await db.updateTable('forms').set(setOpen(open)).where('id', '=', id).returningAll().executeTakeFirst()
-      : undefined
-    if (!row) throw new HTTPException(404)
-    return c.json({ data: toAdminForm(row, origin(c)) })
+    const form = await find(c, id)
+    if (c.var.principal.kind === 'token' && !form.open && form.first_opened_at) {
+      onlyPeople(c, 'A person closed it, so only a person opens it again, on its page in the admin.')
+    }
+    const row = await c.var.db
+      .updateTable('forms')
+      .set(setOpen(open))
+      .where('id', '=', form.id)
+      // Only while it's still never been open, as a person may open it meanwhile
+      .$if(c.var.principal.kind === 'token', (qb) =>
+        qb.where((eb) => eb.or([eb('open', '=', true), eb('first_opened_at', 'is', null)])),
+      )
+      .returningAll()
+      .executeTakeFirst()
+    if (!row) throw new HTTPException(409, { message: 'It changed while this was being opened. Read it again.' })
+    return c.json({ data: shown(c, row) })
   }
 
   // shortcut: every form, unpaged, page them when sites have hundreds
   app.get('/forms', async (c) => {
-    const rows = await db.selectFrom('forms').selectAll().orderBy('label').execute()
-    return c.json({ data: rows.map((row) => toAdminForm(row, origin(c))) })
+    can(c, 'forms.read')
+    const rows = await c.var.db.selectFrom('forms').selectAll().orderBy('label').execute()
+    return c.json({ data: rows.map((row) => shown(c, row)) })
   })
 
   app.post('/forms', (c) => save(c))
 
-  app.get('/forms/:id', async (c) => c.json({ data: toAdminForm(await find(c.req.param('id')), origin(c)) }))
+  // A form by its ID or name, which anyone reads for rendering it
+  app.get('/forms/:form', async (c) => {
+    const form = await findForm(c.var.db, c.req.param('form'))
+    if (!form) throw new HTTPException(404)
+    return c.json({ data: shown(c, form) })
+  })
 
-  app.put('/forms/:id', async (c) => save(c, await find(c.req.param('id'))))
+  app.put('/forms/:id', async (c) => save(c, await find(c, c.req.param('id'))))
 
   app.post('/forms/:id/open', opens(true))
   app.post('/forms/:id/close', opens(false))
 
   // The fields a version had, for showing the submissions that were checked against it
   app.get('/forms/:id/versions/:number', async (c) => {
-    const form = await find(c.req.param('id'))
+    can(c, 'forms.read')
+    const form = await find(c, c.req.param('id'))
     const number = Number(c.req.param('number'))
     const version = Number.isInteger(number)
-      ? await db
+      ? await c.var.db
           .selectFrom('form_versions')
           .selectAll()
           .where('form_id', '=', form.id)
@@ -239,7 +282,7 @@ export function formRoutes(db: Kysely<Database>, hooks?: SiteHooks) {
       data: {
         number: version.number,
         fields: version.fields,
-        createdBy: version.created_by,
+        ...(c.var.principal.allowed.has('people.read') && { createdBy: version.created_by }),
         createdAt: version.created_at,
       },
     })
@@ -247,10 +290,11 @@ export function formRoutes(db: Kysely<Database>, hooks?: SiteHooks) {
 
   // A form's inbox, or its archive with archived=true, or its spam with spam=true
   app.get('/forms/:id/submissions', async (c) => {
-    const form = await find(c.req.param('id'))
+    can(c, 'submissions')
+    const form = await find(c, c.req.param('id'))
     const query = parseSubmissionQuery(c.req.query())
     const views = { archived: c.req.query('archived') === 'true', spam: c.req.query('spam') === 'true' }
-    const { data, pagination } = await listSubmissions(db, form.id, query, views)
+    const { data, pagination } = await listSubmissions(c.var.db, form.id, query, views)
     return c.json({ data: data.map(toAdminSubmission), pagination })
   })
 
@@ -258,10 +302,11 @@ export function formRoutes(db: Kysely<Database>, hooks?: SiteHooks) {
   // and restoring run the form's hooks, when they change it.
   const change =
     (set: { archived_at?: RawBuilder<Date> | null; spam?: boolean }, action?: 'archive' | 'restore') =>
-    async (c: Context<AdminEnv>) => {
+    async (c: Context<ApiEnv>) => {
+      can(c, 'submissions')
       const id = c.req.param('id')!
-      const write = new Write(hooks, { user: c.var.user, source: 'admin', origin: origin(c) })
-      const row = await db.transaction().execute(async (trx) => {
+      const write = writeOf(hooks, c)
+      const row = await transaction(c.var.db, async (trx) => {
         const found = isUuid(id)
           ? await trx
               .selectFrom('submissions')
@@ -478,9 +523,8 @@ function reply(c: Context, status: ContentfulStatusCode, json: object, title: st
 const tooLarge = (c: Context) =>
   reply(c, 413, { message: 'The submission is too large.' }, 'Too large', '<p>The submission is too large.</p>')
 
-// The public routes, under /v1, that serve a form's fields and take its submissions, with no key needed
+// The public route, under /v1, that takes a form's submissions, with no key needed
 export function publicFormRoutes(
-  db: Kysely<Database>,
   { origins, rateLimit = {}, maxItems = 1000 }: FormOptions = {},
   proxies: BlockList,
   // The site's hooks, which each submission runs, except one a bot sent
@@ -494,31 +538,26 @@ export function publicFormRoutes(
     throw new Error('forms.maxItems in sorlo.config.ts needs a whole number from 1, or Infinity for no limit.')
   }
   const limit = rateLimiter(posts, minutes * 60 * 1000)
-  const app = new Hono()
+  const app = new Hono<ApiEnv>()
 
-  // Any site's JavaScript can call them, unless sorlo.config.ts names the sites that can
+  // Any site's JavaScript can read forms and submit them, unless sorlo.config.ts names the sites that can
   app.use('/forms/*', cors({ origin: origins ?? '*', exposeHeaders: ['Retry-After'] }))
 
-  app.get('/forms/:form', async (c) => {
-    const form = await findForm(db, c.req.param('form'))
-    return form ? c.json({ data: toForm(form) }) : c.json({ message: 'Not Found' }, 404)
-  })
-
   app.post(
-    '/forms/:form',
+    '/forms/:form/submissions',
     // Far more than a form's text needs, so a post can't fill the memory
     bodyLimit({ maxSize: 1024 * 1024, onError: tooLarge }),
     async (c) => {
       // A site's own server sends a key with the submit scope, and posts for all its visitors
       const ip = clientIp(c, proxies)
-      const seconds = (await keyOf(db, c))?.scopes.includes('submit') ? 0 : limit.hit(limitKey(ip))
+      const seconds = c.var.principal.allowed.has('forms.submit') ? 0 : limit.hit(limitKey(ip))
       if (seconds) {
         c.header('retry-after', String(seconds))
         const message = 'Too many submissions. Wait a few minutes, then send it again.'
         return reply(c, 429, { message }, 'Too many submissions', `<p>${message}</p>`)
       }
 
-      const form = await findForm(db, c.req.param('form'))
+      const form = await findForm(c.var.db, c.req.param('form'))
       if (!form) return reply(c, 404, { message: 'Not Found' }, 'Form not found', "<p>This form doesn't exist.</p>")
       if (!form.open) {
         const message = "This form isn't taking submissions."
@@ -549,7 +588,7 @@ export function publicFormRoutes(
 
       // A bot that fills in the honeypot gets the reply anyone gets, so it can't tell, and never reaches the hooks
       const spam = !isEmptyValue(posted[honeypot])
-      const write = new Write(spam ? undefined : hooks, { user: null, source: 'api', origin: origin(c) })
+      const write = writeOf(spam ? undefined : hooks, c, 'api')
       const check = async (next: Record<string, any>) => {
         const picked = pickValues(form.fields, next, inputs)
         return { values: picked, report: await validateServerValues(form.fields, picked, inputs) }
@@ -557,37 +596,34 @@ export function publicFormRoutes(
       const base = { operation: 'create' as const, original: null, entry: null }
 
       // A refusal takes back what the hooks before it wrote through sorlo
-      const row = await db
-        .transaction()
-        .execute(async (trx) => {
-          const saving = await write.before('forms', form.name, 'beforeSave', { ...base, values }, { check, trx })
-          if (saving.refused) throw new Refusal(refusedReport(saving.refused, report))
-          const row = await trx
-            .insertInto('submissions')
-            .values({
-              id: uuidv7(),
-              form_id: form.id,
-              form_version: form.version,
-              values: saving.values,
-              ip,
-              user_agent: c.req.header('user-agent') ?? null,
-              referer: c.req.header('referer') ?? null,
-              spam,
-            })
-            .returningAll()
-            .executeTakeFirstOrThrow()
-          // Spam triggers automations too, with spam in its data for their conditions to skip
-          const event = {
-            form: { id: form.id, name: form.name, label: form.label },
-            submission: toAdminSubmission(row),
-          }
-          await addEvents(trx, 'submission.created', [event])
-          return row
-        })
-        .catch((error) => {
-          if (error instanceof Refusal) return error
-          throw error
-        })
+      const row = await transaction(c.var.db, async (trx) => {
+        const saving = await write.before('forms', form.name, 'beforeSave', { ...base, values }, { check, trx })
+        if (saving.refused) throw new Refusal(refusedReport(saving.refused, report))
+        const row = await trx
+          .insertInto('submissions')
+          .values({
+            id: uuidv7(),
+            form_id: form.id,
+            form_version: form.version,
+            values: saving.values,
+            ip,
+            user_agent: c.req.header('user-agent') ?? null,
+            referer: c.req.header('referer') ?? null,
+            spam,
+          })
+          .returningAll()
+          .executeTakeFirstOrThrow()
+        // Spam triggers automations too, with spam in its data for their conditions to skip
+        const event = {
+          form: { id: form.id, name: form.name, label: form.label },
+          submission: toAdminSubmission(row),
+        }
+        await addEvents(trx, 'submission.created', [event])
+        return row
+      }).catch((error) => {
+        if (error instanceof Refusal) return error
+        throw error
+      })
       if (row instanceof Refusal) return problems(row.report)
 
       write.after('forms', form.name, 'afterSave', { ...base, values: row.values, entry: toAdminSubmission(row) })

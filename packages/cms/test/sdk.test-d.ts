@@ -18,6 +18,7 @@ import {
   type SorloForm,
   type Submission,
   type With,
+  type Written,
   createClient,
 } from '@sorlo/sdk'
 import { expectTypeOf, test } from 'vitest'
@@ -181,7 +182,7 @@ test('submit() takes the values a form takes, and resolves what was stored', () 
   expectTypeOf(contact.submit).parameter(0).toEqualTypeOf<ContactFormValues>()
   expectTypeOf(
     contact.submit({ name: 'Ada', email: 'ada@example.com', topics: ['sales'], address: { town: 'Leeds' } }),
-  ).resolves.toEqualTypeOf<Submission<ContactFormValues>>()
+  ).resolves.toEqualTypeOf<Written<Submission<ContactFormValues>>>()
 
   // A browser can send submissions without a key
   createClient({ url: 'http://localhost:3000' }).form('contact')

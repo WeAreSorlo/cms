@@ -1,10 +1,9 @@
 import type { MailMessage, MailOptions } from '.'
+import { type ApiEnv, origin } from './access'
 import { inputs, pickValues, validateServerValues } from './core'
 import { Database, isUuid, uuidv7 } from './db'
 import { escapeHtml } from './embed'
-import type { AdminEnv } from './entries'
 import { clientIp, limitKey, rateLimiter } from './forms'
-import { origin } from './media'
 import { hashPassword, hashToken, verifyPassword } from './passwords'
 import { accountSchema, inviteSchema, joinSchema, resetSchema, setupSchema, signInSchema } from './schemas'
 import { Context, Hono } from 'hono'
@@ -16,7 +15,7 @@ import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto'
 import type { BlockList } from 'node:net'
 
 // People, and how they get a session: sign-in, invites, reset links and each person's account. The
-// routes under /api/session need no session, since they're how someone gets one, and the rest need one.
+// routes under /v1/session need no session, since they're how someone gets one, and the rest need one.
 
 export const sessionCookie = 'sorlo_session'
 const sessionLength = 30 * 24 * 60 * 60 * 1000
@@ -238,7 +237,7 @@ function resetEmail(to: string, url: string, link: string) {
   return email(to, `Reset your password for ${host}`, paragraphs, link)
 }
 
-// The routes under /api/session that need no session: signing in, joining with an invite, and asking for and using a
+// The routes under /v1/session that need no session: signing in, joining with an invite, and asking for and using a
 // reset link. Anyone can post to them, so each body is limited before it's read, and each link is looked up before any
 // password is hashed, so a made-up one costs no scrypt.
 export function sessionRoutes(db: Kysely<Database>, { url, mail, limits, proxies, firstAccount }: PeopleOptions) {
@@ -496,7 +495,7 @@ export function sessionRoutes(db: Kysely<Database>, { url, mail, limits, proxies
 // The people routes behind the session: the Users page, invites, and your own account. Anyone signed in can invite,
 // remove and make reset links, until roles exist.
 export function userRoutes(db: Kysely<Database>, { url, mail, limits, proxies }: PeopleOptions) {
-  const app = new Hono<AdminEnv>()
+  const app = new Hono<ApiEnv>()
 
   // Links in replies start from the site's address, or without one, from the address of the request, which is that of
   // someone signed in
@@ -718,7 +717,7 @@ export function userRoutes(db: Kysely<Database>, { url, mail, limits, proxies }:
   const thisSession = (c: Context) => hashToken(getCookie(c, sessionCookie) ?? '')
 
   // Your account, with how many other browsers you're signed in on
-  const account = async (c: Context<AdminEnv>) => {
+  const account = async (c: Context<ApiEnv>) => {
     const me = await db
       .selectFrom('users')
       .select(['id', 'name', 'email', 'created_at'])

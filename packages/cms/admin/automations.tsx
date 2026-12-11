@@ -1,5 +1,5 @@
 import { actionLayouts, automationSchema, events } from '../src/schemas'
-import { TypesContext, api, date, errorMessage } from './api'
+import { TypesContext, cms, date, errorMessage, reportOf } from './api'
 import {
   Badge,
   EmptyState,
@@ -14,31 +14,9 @@ import {
   useToast,
 } from './ui'
 import Form, { FieldSchema, FormHandle, baseInputSchemaFields } from '@sorlo/forms'
+import type { Automation, AutomationRun as Run } from '@sorlo/sdk'
 import { History, Mail, Pencil, Plus, RefreshCw, Trash2, Workflow } from 'lucide-react'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-
-// An automation as the admin API returns it
-interface Automation {
-  id: string
-  name: string
-  triggers: Array<string>
-  conditions: Array<{ rules: Array<{ field: string; operator: string; value?: string }> }>
-  // Flexible blocks, each with _layout naming its action
-  actions: Array<Record<string, any>>
-}
-
-// A try of one of an automation's actions
-interface Run {
-  id: string
-  event: { id: string; name: string; createdAt: string }
-  action: number
-  attempt: number
-  status: 'pending' | 'succeeded' | 'failed'
-  runAt: string
-  finishedAt: string | null
-  response: string | null
-  error: string | null
-}
 
 const settingsOf = ({ name, triggers, conditions, actions }: Automation) => ({ name, triggers, conditions, actions })
 
@@ -84,8 +62,9 @@ export function AutomationList() {
   const [error, setError] = useState('')
 
   useEffect(() => {
-    api('GET', '/automations')
-      .then(({ body }) => setAutomations(body.data))
+    cms.automations
+      .list()
+      .then(setAutomations)
       .catch((error) => setError(errorMessage(error)))
   }, [])
 
@@ -117,8 +96,9 @@ export function FormAutomations({ formId }: { formId: string }) {
   const [error, setError] = useState('')
 
   useEffect(() => {
-    api('GET', `/automations?form=${formId}`)
-      .then(({ body }) => setAutomations(body.data))
+    cms.automations
+      .list({ form: formId })
+      .then(setAutomations)
       .catch((error) => setError(errorMessage(error)))
   }, [formId])
 
@@ -164,8 +144,9 @@ function AutomationEditor({ automation: loaded, initial }: { automation?: Automa
   const [busy, setBusy] = useState<string>()
 
   useEffect(() => {
-    api('GET', '/forms')
-      .then(({ body }) => setForms(body.data))
+    cms.forms
+      .list()
+      .then(setForms)
       .catch((error) => setProblem(errorMessage(error)))
   }, [])
 
@@ -190,21 +171,23 @@ function AutomationEditor({ automation: loaded, initial }: { automation?: Automa
   const save = () =>
     act('save', async () => {
       if (!form.current?.validate().isValid) return showInvalid()
-      const { status, body } = automation
-        ? await api('PUT', `/automations/${automation.id}`, values)
-        : await api('POST', '/automations', values)
+      try {
+        const saved = automation
+          ? await cms.automations.update(automation.id, values)
+          : await cms.automations.create(values)
+        toast('Saved')
+        if (!automation) return void (location.hash = `#/automations/${saved.id}`)
 
-      if (status === 422) {
-        form.current.applyReport(body)
+        // Saving makes a new webhook's secret, so show the settings as they were saved
+        setAutomation(saved)
+        setShown(settingsOf(saved))
+        setValues(settingsOf(saved))
+      } catch (error) {
+        const report = reportOf(error)
+        if (!report) throw error
+        form.current?.applyReport(report)
         return showInvalid()
       }
-      toast('Saved')
-      if (!automation) return void (location.hash = `#/automations/${body.data.id}`)
-
-      // Saving makes a new webhook's secret, so show the settings as they were saved
-      setAutomation(body.data)
-      setShown(settingsOf(body.data))
-      setValues(settingsOf(body.data))
     })
 
   // It asks before the action starts, so the question's dialog hands focus back to Delete
@@ -218,7 +201,7 @@ function AutomationEditor({ automation: loaded, initial }: { automation?: Automa
     })
     if (!sure) return
     act('delete', async () => {
-      await api('DELETE', `/automations/${automation.id}`)
+      await cms.automations.delete(automation.id)
       toast('Deleted')
       location.hash = '#/automations'
     })
@@ -277,8 +260,9 @@ export function AutomationPage({ id }: { id: string }) {
   const [error, setError] = useState('')
 
   useEffect(() => {
-    api('GET', `/automations/${id}`)
-      .then(({ body }) => setAutomation(body.data))
+    cms.automations
+      .get(id)
+      .then(setAutomation)
       .catch((error) => setError(errorMessage(error)))
   }, [id])
 
@@ -293,8 +277,10 @@ export function NewAutomation({ formId }: { formId?: string }) {
 
   useEffect(() => {
     if (!formId) return
-    api('GET', `/forms/${formId}`)
-      .then(({ body: { data: form } }) =>
+    cms
+      .form(formId)
+      .get()
+      .then((form) =>
         setInitial({
           name: `${form.label} notifications`,
           triggers: ['submission.created'],
@@ -342,14 +328,14 @@ export function Runs({ id }: { id: string }) {
   const [error, setError] = useState('')
 
   useEffect(() => {
-    api('GET', `/automations/${id}`)
-      .then(({ body }) => setAutomation(body.data))
+    cms.automations
+      .get(id)
+      .then(setAutomation)
       .catch((error) => setError(errorMessage(error)))
   }, [id])
 
   const load = useCallback(async () => {
-    const params = new URLSearchParams({ order: '{"id":"desc"}', page: String(page) })
-    setList((await api('GET', `/automations/${id}/runs?${params}`)).body)
+    setList(await cms.automations.runs(id, { order: { id: 'desc' }, page }))
   }, [id, page])
 
   const refresh = useCallback(() => load().catch((error) => setError(errorMessage(error))), [load])
@@ -398,9 +384,9 @@ export function Runs({ id }: { id: string }) {
               {list.data.map((run) => (
                 <tr key={run.id}>
                   <td>
-                    {eventLabel(run.event.name)}
+                    {eventLabel(run.event.name ?? '')}
                     <br />
-                    <small className='cms-muted'>{date(run.event.createdAt)}</small>
+                    <small className='cms-muted'>{date(run.event.createdAt!)}</small>
                   </td>
                   <td>{automation ? `${run.action + 1}. ${actionLabel(automation, run.action)}` : run.action + 1}</td>
                   <td className='cms-table__number'>{run.attempt}</td>

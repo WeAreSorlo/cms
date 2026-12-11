@@ -79,7 +79,7 @@ function flaky(failing: number) {
 
 const send = async (app: App, method: string, path: string, body?: unknown, signedIn = true) => {
   const headers = { origin: 'http://localhost', 'content-type': 'application/json', ...(signedIn && { cookie }) }
-  const response = await app.request(`/api${path}`, {
+  const response = await app.request(`/v1${path}`, {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),

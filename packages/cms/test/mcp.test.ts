@@ -1,6 +1,6 @@
 import { createApp } from '../src/app'
 import { uuidv7 } from '../src/db'
-import { createApiKey } from '../src/delivery'
+import { createApiKey } from '../src/keys'
 import { hashToken } from '../src/passwords'
 import { tools } from '../src/tools'
 import { db } from './database'
@@ -43,7 +43,7 @@ afterAll(() => db.destroy())
 // As the person with the cookie, or as no one with ''
 const admin = async (method: string, path: string, body?: unknown, as = cookie, on = app) => {
   const headers = { ...(as && { cookie: as }), origin: 'http://localhost', 'content-type': 'application/json' }
-  const response = await on.request(`/api${path}`, { method, headers, body: JSON.stringify(body) })
+  const response = await on.request(`/v1${path}`, { method, headers, body: JSON.stringify(body) })
   return { status: response.status, body: response.status === 204 ? null : await response.json() }
 }
 
@@ -161,9 +161,9 @@ test('/mcp replies 401 with a bearer challenge to anything but a token', async (
   const get = await app.request('/mcp', { headers: { authorization: `Bearer ${token}` } })
   expect(get.status).toBe(405)
   expect(get.headers.get('allow')).toBe('POST')
-  // Nor does it open the admin API
-  const asAdmin = await app.request('/api/tokens', { headers: { authorization: `Bearer ${token}` } })
-  expect(asAdmin.status).toBe(401)
+  // It works with the API as its maker, but never manages tokens
+  const asAdmin = await app.request('/v1/tokens', { headers: { authorization: `Bearer ${token}` } })
+  expect(asAdmin.status).toBe(403)
 })
 
 test("a client lists the tools and calls them, as the token's maker, and the token is marked used", async () => {

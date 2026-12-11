@@ -1,6 +1,6 @@
 import { isEmpty, showValue } from '../src/fields'
 import { formSchema } from '../src/schemas'
-import { api, date, errorMessage, messageLines, usePageView } from './api'
+import { cms, date, errorMessage, messageLines, reportOf, usePageView } from './api'
 import { FormAutomations } from './automations'
 import { useBeside } from './chat'
 import {
@@ -17,6 +17,7 @@ import {
   useToast,
 } from './ui'
 import Form, { FieldSchema, FormHandle } from '@sorlo/forms'
+import type { SorloForm as FormRecord, ReceivedSubmission as Submission } from '@sorlo/sdk'
 import {
   Archive,
   ArchiveRestore,
@@ -32,31 +33,6 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 
-// A form as the admin API returns it
-interface FormRecord {
-  id: string
-  name: string
-  label: string
-  version: number
-  fields: Array<FieldSchema>
-  // Whether it takes submissions. Forms made through AI start closed, until someone opens them.
-  open: boolean
-  // HTML for pasting the form into a page, as it was last saved
-  embed: string
-}
-
-interface Submission {
-  id: string
-  version: number
-  values: Record<string, any>
-  spam: boolean
-  ip: string | null
-  userAgent: string | null
-  referer: string | null
-  createdAt: string
-  archivedAt: string | null
-}
-
 // The builder is a form of its own, as in the type editor, offering every one of core's inputs
 const fieldsSchema: Array<FieldSchema> = [{ name: 'fields', label: 'Fields', type: 'schemabuilder' }]
 
@@ -70,8 +46,9 @@ export function FormList() {
   const [error, setError] = useState('')
 
   useEffect(() => {
-    api('GET', '/forms')
-      .then(({ body }) => setForms(body.data))
+    cms.forms
+      .list()
+      .then(setForms)
       .catch((error) => setError(errorMessage(error)))
   }, [])
 
@@ -154,13 +131,13 @@ export function FormEditor({ form: loaded }: { form?: FormRecord }) {
     touched: () => touched.current,
     reload: async () => {
       if (!form) return
-      const { body } = await api('GET', `/forms/${form.id}`)
-      const next = { label: body.data.label, name: body.data.name }
-      setForm(body.data)
+      const current = await cms.form(form.id).get()
+      const next = { label: current.label, name: current.name }
+      setForm(current)
       setSettings(next)
       setShown(next)
-      setFields(body.data.fields)
-      setShownFields({ fields: body.data.fields })
+      setFields(current.fields)
+      setShownFields({ fields: current.fields })
       touched.current = interacted.current = false
     },
   })
@@ -176,8 +153,8 @@ export function FormEditor({ form: loaded }: { form?: FormRecord }) {
     setProblem('')
     setBusy(open ? 'open' : 'close')
     try {
-      const { body } = await api('POST', `/forms/${form.id}/${open ? 'open' : 'close'}`)
-      flushSync(() => setForm(body.data))
+      const changed = open ? await cms.forms.open(form.id) : await cms.forms.close(form.id)
+      flushSync(() => setForm(changed))
       toast(open ? 'Opened the form, which takes submissions now' : 'Closed the form, which takes no submissions now')
       primary.current?.focus()
     } catch (error) {
@@ -194,28 +171,25 @@ export function FormEditor({ form: loaded }: { form?: FormRecord }) {
     if (!settingsForm.current?.validate().isValid) return focusInvalid(forms.current).then(setProblem)
     setBusy('save')
     try {
-      const body = { ...settings, fields }
+      // The settings form checked its label and name
+      const body = { ...settings, fields } as { label: string; name: string; fields: Array<FieldSchema> }
       const at = edits.current
-      const { status, body: reply } = form
-        ? await api('PUT', `/forms/${form.id}`, body)
-        : await api('POST', '/forms', body)
-
-      if (status === 422) {
-        settingsForm.current.applyReport(reply)
-        fieldsForm.current?.applyReport(reply)
-        return focusInvalid(forms.current).then(setProblem)
-      }
+      const saved = form ? await cms.forms.update(form.id, body) : await cms.forms.create(body)
       if (!form) {
         toast('Saved')
-        return void (location.hash = `#/forms/${reply.data.id}`)
+        return void (location.hash = `#/forms/${saved.id}`)
       }
 
-      const { version } = reply.data
+      const { version } = saved
       toast(version > form.version ? `Saved as version ${version}, which new submissions are checked against` : 'Saved')
-      setForm(reply.data)
+      setForm(saved)
       if (edits.current === at) touched.current = interacted.current = false
     } catch (error) {
-      setProblem(errorMessage(error))
+      const report = reportOf(error)
+      if (!report) return setProblem(errorMessage(error))
+      settingsForm.current.applyReport(report)
+      fieldsForm.current?.applyReport(report)
+      return focusInvalid(forms.current).then(setProblem)
     } finally {
       setBusy(undefined)
     }
@@ -349,8 +323,10 @@ export function FormPage({ id }: { id: string }) {
   const [error, setError] = useState('')
 
   useEffect(() => {
-    api('GET', `/forms/${id}`)
-      .then(({ body }) => setForm(body.data))
+    cms
+      .form(id)
+      .get()
+      .then(setForm)
       .catch((error) => setError(errorMessage(error)))
   }, [id])
 
@@ -387,16 +363,16 @@ export function Inbox({ id, view }: { id: string; view: View }) {
   const toast = useToast()
 
   useEffect(() => {
-    api('GET', `/forms/${id}`)
-      .then(({ body }) => setForm(body.data))
+    cms
+      .form(id)
+      .get()
+      .then(setForm)
       .catch((error) => setError(errorMessage(error)))
   }, [id])
 
   const load = useCallback(async () => {
-    const params = new URLSearchParams({ order: '{"createdAt":"desc"}', page: String(page) })
-    if (view === 'spam') params.set('spam', 'true')
-    if (view === 'archive') params.set('archived', 'true')
-    setList((await api('GET', `/forms/${id}/submissions?${params}`)).body)
+    const query = { order: { createdAt: 'desc' as const }, page, spam: view === 'spam', archived: view === 'archive' }
+    setList(await cms.forms.submissions(id, query))
   }, [id, view, page])
 
   useEffect(() => {
@@ -408,11 +384,11 @@ export function Inbox({ id, view }: { id: string; view: View }) {
     setOpen(submission)
     setTimeout(() => detail.current?.focus())
     if (versions[submission.version]) return
-    const { body } = await api('GET', `/forms/${id}/versions/${submission.version}`).catch((error) => {
+    const version = await cms.forms.version(id, submission.version).catch((error) => {
       setError(errorMessage(error))
-      return { body: undefined }
+      return undefined
     })
-    if (body) setVersions((all) => ({ ...all, [submission.version]: body.data.fields }))
+    if (version) setVersions((all) => ({ ...all, [submission.version]: version.fields }))
   }
 
   // Archive, restore, or mark as spam or not, each of which takes the submission out of this view. Focus goes back to
@@ -421,15 +397,15 @@ export function Inbox({ id, view }: { id: string; view: View }) {
     if (busy || !open) return
     setBusy(true)
     try {
-      const { status, body } = await api('POST', `/submissions/${open.id}/${action}`)
-      // The site's hooks refused it
-      if (status === 422) return setError(messageLines(fields ?? [], body).join(' '))
+      const { warnings } = await cms.submissions[action === 'not-spam' ? 'notSpam' : action](open.id)
       setOpen(undefined)
-      toast([done[action], ...messageLines(fields ?? [], body.warnings)].join('. '))
+      toast([done[action], ...messageLines(fields ?? [], warnings)].join('. '))
       await load()
       listArea.current?.querySelector('button')?.focus()
     } catch (error) {
-      setError(errorMessage(error))
+      // The site's hooks refused it
+      const report = reportOf(error)
+      setError(report ? messageLines(fields ?? [], report).join(' ') : errorMessage(error))
     } finally {
       setBusy(false)
     }

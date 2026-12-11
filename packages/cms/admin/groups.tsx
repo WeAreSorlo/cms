@@ -1,6 +1,6 @@
 import { isUse, someField, usesOf } from '../src/fields'
 import { groupSchema } from '../src/schemas'
-import { ContentType, GroupsContext, SharedGroup, TypesContext, api, errorMessage } from './api'
+import { ContentType, GroupsContext, SharedGroup, TypesContext, cms, errorMessage, reportOf } from './api'
 import { useInputs } from './fields'
 import { Dialog, EmptyState, Notice, PageHeader, Panel, focusInvalid, useConfirm, useToast } from './ui'
 import Form, { FieldSchema, FormHandle } from '@sorlo/forms'
@@ -146,26 +146,27 @@ export function GroupEditor({
     act('save', async () => {
       if (!settingsForm.current?.validate().isValid) return showInvalid()
       const body = { ...settings, fields }
-      const { status, body: reply } = group
-        ? await api('PUT', `/groups/${group.name}`, body)
-        : await api('POST', '/groups', body)
+      try {
+        const reply = group ? await cms.groups.update(group.name, body) : await cms.groups.create(body)
 
-      if (status === 422) {
-        settingsForm.current.applyReport(reply)
-        fieldsForm.current?.applyReport(reply)
+        // The migration it wrote stays on the page, since it names a file to check and may have TODOs. Its notes come
+        // as text, which the SDK's TypeMigration doesn't say.
+        const { file, notes } = reply.migration
+        const saved = file
+          ? { message: `Saved, with the migration migrations/${file}.`, migration: true, notes }
+          : { message: 'Saved. No entries need a migration.', notes }
+        toast('Saved')
+        await onSaved()
+        if (reply.data.name === group?.name) return setResult(saved)
+        flash = saved
+        location.hash = `#/groups/${reply.data.name}`
+      } catch (error) {
+        const report = reportOf(error)
+        if (!report) throw error
+        settingsForm.current.applyReport(report)
+        fieldsForm.current?.applyReport(report)
         return showInvalid()
       }
-
-      // The migration it wrote stays on the page, since it names a file to check and may have TODOs
-      const { file, notes } = reply.migration
-      const saved = file
-        ? { message: `Saved, with the migration migrations/${file}.`, migration: true, notes }
-        : { message: 'Saved. No entries need a migration.', notes }
-      toast('Saved')
-      await onSaved()
-      if (reply.data.name === group?.name) return setResult(saved)
-      flash = saved
-      location.hash = `#/groups/${reply.data.name}`
     })
 
   // A group in use can't be deleted, which the API says without a question first
@@ -180,7 +181,7 @@ export function GroupEditor({
       }))
     if (!sure) return
     act('delete', async () => {
-      await api('DELETE', `/groups/${group!.name}`)
+      await cms.groups.delete(group!.name)
       toast('Deleted')
       await onSaved()
       location.hash = '#/groups'
@@ -390,17 +391,16 @@ export function MakeShared({
     setBusy(true)
     setProblem('')
     try {
-      const { status, body } = await api('POST', '/groups', { ...values, fields: field.options?.fields ?? [] })
-      if (status === 422) {
-        form.current.applyReport(body)
-        // The fields' problems have no field here to show under
-        const fields = body.fields?.fields?.messages
-        return fields ? setProblem(fields.join(' ')) : focusInvalid(area.current)
-      }
-      await onMade(body.data)
+      const { data } = await cms.groups.create({ ...values, fields: field.options?.fields ?? [] })
+      await onMade(data)
       dialog?.close()
     } catch (error) {
-      setProblem(errorMessage(error))
+      const report = reportOf(error)
+      if (!report) return setProblem(errorMessage(error))
+      form.current.applyReport(report)
+      // The fields' problems have no field here to show under
+      const fields = report.fields?.fields?.messages
+      return fields ? setProblem(fields.join(' ')) : focusInvalid(area.current)
     } finally {
       setBusy(false)
     }

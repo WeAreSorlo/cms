@@ -1,7 +1,7 @@
 import { MediaOptions, Storage, defaultMediaTypes } from '.'
+import { type ApiEnv, allow, origin, peopleFor, userId, writeOf } from './access'
 import { inputs, pickValues, validateServerValues } from './core'
 import { Database, isUuid, transaction, uuidv7 } from './db'
-import type { AdminEnv } from './entries'
 import { addEvents } from './events'
 import { allows } from './fields'
 import { Refusal, type SiteHooks, Write, refusedReport } from './hooks'
@@ -71,16 +71,6 @@ const formatSize = (bytes: number) =>
 // Pictures, video, audio and PDFs open in the browser's own viewers. Anything else a browser could open as a page of the
 // site, such as an SVG or XML file, is served in a sandbox that runs no scripts.
 const viewable = /^(image\/(?!svg\+xml)|video\/|audio\/|application\/pdf)/
-
-// The address file URLs start from: url in sorlo.config.ts, which createApp sets for each request, or else the CMS's
-// address as its client sees it, https behind a proxy that says so, as the session cookie assumes
-export function origin(c: Context) {
-  const site: string | undefined = c.get('origin')
-  if (site) return site
-  const url = new URL(c.req.url)
-  if (c.req.header('x-forwarded-proto') === 'https') url.protocol = 'https:'
-  return url.origin
-}
 
 // A media file as the delivery API returns it, with the URL that serves it
 export const toMedia = (row: MediaRow, origin: string) => ({
@@ -198,8 +188,21 @@ export async function preview(bytes: Buffer, mime: string) {
 // A library image's preview, or undefined when it can't be read, such as a BMP, which view_media and the files attached
 // to a message to the assistant both show the model
 export async function imageOf(drive: DriveManager<Storage['services']>, row: Pick<MediaRow, 'disk' | 'path' | 'mime'>) {
+  return imageFrom(
+    Buffer.from(
+      await drive
+        .use(row.disk)
+        .getBytes(row.path)
+        .catch(() => new Uint8Array()),
+    ),
+    row.mime,
+  )
+}
+
+// The same from a file's bytes, or nothing for bytes that aren't an image
+export async function imageFrom(bytes: Buffer, mime: string) {
   try {
-    return await preview(Buffer.from(await drive.use(row.disk).getBytes(row.path)), row.mime)
+    return await preview(bytes, mime)
   } catch {
     return undefined
   }
@@ -234,9 +237,9 @@ export async function checkFile(bytes: Buffer, name: string, types: Array<string
 }
 
 // The media library's admin API, whose routes createApp signs in, and the public route that serves its files
+// The media library. Without storage, as on a site with no disks, its files' details can still be read.
 export function mediaRoutes(
-  db: Kysely<Database>,
-  storage: Storage,
+  storage: Storage | undefined,
   {
     types = defaultMediaTypes,
     // shortcut: each upload is held in memory while it's checked, stream uploads to the disk when limits outgrow memory
@@ -254,20 +257,27 @@ export function mediaRoutes(
     )
   }
 
-  const app = new Hono<AdminEnv>()
+  const app = new Hono<ApiEnv>()
+  // A file as a request reads it, with who uploaded it for those who can see people
+  const shown = (c: Context<ApiEnv>, row: MediaRow) => peopleFor(c, toAdminMedia(row, origin(c)))
+
+  app.get('/v1/media', allow('media.read'), async (c) => {
+    const { data, pagination } = await listMedia(c.var.db, parseMediaQuery(c.req.query()))
+    return c.json({ data: data.map((row) => shown(c, row)), pagination })
+  })
+
+  app.get('/v1/media/:id', allow('media.read'), async (c) =>
+    c.json({ data: shown(c, await findMedia(c.var.db, c.req.param('id'))) }),
+  )
+
+  if (!storage) return app
   const drive = new DriveManager(storage)
   const tooLarge = `The file must be at most ${formatSize(maxFileSize)}.`
-  const writeOf = (c: Context<AdminEnv>) => new Write(hooks, { user: c.var.user, source: 'admin', origin: origin(c) })
-
-  app.get('/api/media', async (c) => {
-    const { data, pagination } = await listMedia(db, parseMediaQuery(c.req.query()))
-    const base = origin(c)
-    return c.json({ data: data.map((row) => toAdminMedia(row, base)), pagination })
-  })
 
   // One file, in the multipart field "file". Its name and type come from the client, so it's checked by its content.
   app.post(
-    '/api/media',
+    '/v1/media',
+    allow('media'),
     // The multipart boundaries and headers come on top of the file
     bodyLimit({ maxSize: maxFileSize + 64 * 1024, onError: (c) => c.json(rejected(tooLarge), 422) }),
     async (c) => {
@@ -285,11 +295,11 @@ export function mediaRoutes(
       const disk = String(storage.default)
       const path = `${id}.${ext}`
 
-      const write = writeOf(c)
+      const write = writeOf(hooks, c)
       const base = { operation: 'create' as const, original: null, entry: null }
 
       // A file that can't be stored rolls its row back, and a refusal what the hooks wrote through sorlo
-      const row = await db.transaction().execute(async (trx) => {
+      const row = await transaction(c.var.db, async (trx) => {
         // The media hooks get its name, alt text and caption, which an upload leaves empty
         const values = { name: details.name, alt: null, caption: null }
         const saving = await write.before(
@@ -308,7 +318,7 @@ export function mediaRoutes(
             path,
             ...details,
             ...detailsOf({ path }, saving.values as any),
-            created_by: c.var.user.id,
+            created_by: userId(c),
           })
           .returningAll()
           .executeTakeFirstOrThrow()
@@ -323,41 +333,44 @@ export function mediaRoutes(
       })
       await write.flush()
 
-      return c.json({ data: toAdminMedia(row, origin(c)), ...write.reply }, 201)
+      return c.json({ data: shown(c, row), ...write.reply }, 201)
     },
   )
 
   // Changes the name, alt text and caption. The name keeps an extension of the type the file was stored as.
-  app.put('/api/media/:id', async (c) => {
-    const row = await findMedia(db, c.req.param('id'))
+  // Only the details sent change, so a change to the others meanwhile stands.
+  app.put('/v1/media/:id', allow('media'), async (c) => {
+    const row = await findMedia(c.var.db, c.req.param('id'))
     const body = await c.req.json().catch(() => ({}))
-    const values = pickValues(mediaSchema, body ?? {}, inputs)
+    const sent: Record<string, unknown> = typeof body === 'object' && body !== null && !Array.isArray(body) ? body : {}
+    const values = pickValues(mediaSchema, { ...detailValues(row), ...sent }, inputs)
     const report = await validateServerValues(mediaSchema, values, inputs)
     if (!report.isValid) return c.json(report, 422)
 
-    const write = writeOf(c)
-    const updated = await saveMediaDetails(db, row.id, values, origin(c), { write })
-    return c.json({ data: toAdminMedia(updated, origin(c)), ...write.reply })
+    const write = writeOf(hooks, c)
+    const changes = Object.fromEntries(Object.entries(values).filter(([name]) => Object.hasOwn(sent, name)))
+    const updated = await saveMediaDetails(c.var.db, row.id, changes, origin(c), { write })
+    return c.json({ data: shown(c, updated), ...write.reply })
   })
 
   // The entries that link to the file
-  app.get('/api/media/:id/used-by', async (c) => {
-    const row = await findMedia(db, c.req.param('id'))
-    return c.json({ data: (await usedBy(db, row.id)).map(toAdminEntry) })
+  app.get('/v1/media/:id/used-by', allow('entries.drafts'), async (c) => {
+    const row = await findMedia(c.var.db, c.req.param('id'))
+    return c.json({ data: (await usedBy(c.var.db, row.id)).map((row) => peopleFor(c, toAdminEntry(row))) })
   })
 
   // Deletes the file with its row. A file that can't be deleted keeps its row, so deleting it can be tried again.
   // shortcut: a save that links the file while it's being deleted can slip past the check, lock it when that matters
   // shortcut: only drafts' links count, so a live copy can keep one its draft has dropped, which with() then leaves out;
   // record live copies' links in entry_relations too when that matters
-  app.delete('/api/media/:id', async (c) => {
-    const row = await findMedia(db, c.req.param('id'))
-    const users = (await usedBy(db, row.id)).length
+  app.delete('/v1/media/:id', allow('media'), async (c) => {
+    const row = await findMedia(c.var.db, c.req.param('id'))
+    const users = (await usedBy(c.var.db, row.id)).length
     if (users) {
       const message = `${users === 1 ? 'An entry links' : `${users} entries link`} to this file. Remove the links before deleting it.`
       throw new HTTPException(409, { message })
     }
-    await db.transaction().execute(async (trx) => {
+    await transaction(c.var.db, async (trx) => {
       await trx.deleteFrom('media').where('id', '=', row.id).execute()
       await addEvents(trx, 'media.deleted', [{ media: toAdminMedia(row, origin(c)) }])
       await drive.use(row.disk).delete(row.path)
@@ -368,7 +381,7 @@ export function mediaRoutes(
   // A file, public so pages can show it. It's found by its ID, so the URL can't name a path on the disk, and any name
   // after the ID serves it.
   app.get('/media/:id/:name', async (c) => {
-    const row = await findMedia(db, c.req.param('id'))
+    const row = await findMedia(c.var.db, c.req.param('id'))
     const disk = drive.use(row.disk)
     if (!(await disk.exists(row.path))) throw new HTTPException(404)
 

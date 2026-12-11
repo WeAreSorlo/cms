@@ -1,6 +1,6 @@
 # Hooks
 
-Hooks run a site's own code around every write: saving, publishing, unpublishing, archiving and restoring entries, uploading files and changing their details, and taking form submissions. A before hook can change what a save writes, or refuse a write. An after hook runs once the write has committed. Hooks can never write values that stray from the schema, since Sorlo checks whatever a hook returns before it's stored. So what the delivery API returns stays what the [generated types](sdk.md) promise.
+Hooks run a site's own code around every write: saving, publishing, unpublishing, archiving and restoring entries, uploading files and changing their details, and taking form submissions. A before hook can change what a save writes, or refuse a write. An after hook runs once the write has committed. Hooks can never write values that stray from the schema, since Sorlo checks whatever a hook returns before it's stored. So what the API returns stays what the [generated types](sdk.md) promise.
 
 ```ts
 // sorlo.config.ts
@@ -46,17 +46,18 @@ The servers check the settings as they start. A name that isn't a hook, or a hoo
 
 Each hook gets one object:
 
-| Key         | What it is                                                                                                                                                                                                                     |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `operation` | `create` or `update` for the save hooks, and otherwise the action: `publish`, `unpublish`, `archive` or `restore`                                                                                                              |
-| `values`    | The values being written, as [below](#which-values-a-hook-gets). An after hook gets the values that were written                                                                                                               |
-| `original`  | The values as they were stored before the write, or `null` on create                                                                                                                                                           |
-| `entry`     | The record as it was stored before the write, or `null` on create. An after hook gets it as the write left it. It's an entry as the [admin API](admin-api.md) returns one, a file as the media library has it, or a submission |
-| `user`      | The person making the change, `{ id, email, name }`, or `null` for a public form post, `sorlo import` or `sorlo migrate`                                                                                                       |
-| `source`    | Where the write came from: `admin`, `api` (a public form post), `mcp`, `assistant`, `bulk`, `import` or `migration`                                                                                                            |
-| `sorlo`     | The server's own content API, acting as `user`, as [below](#the-sorlo-api)                                                                                                                                                     |
-| `context`   | One object that the hooks of a write share with the writes they make through `sorlo`, so a hook can tell its own writes apart                                                                                                  |
-| `warn`      | `warn(path, message)` adds a warning, which comes back beside a successful write                                                                                                                                               |
+| Key         | What it is                                                                                                                                                                                                               |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `operation` | `create` or `update` for the save hooks, and otherwise the action: `publish`, `unpublish`, `archive` or `restore`                                                                                                        |
+| `values`    | The values being written, as [below](#which-values-a-hook-gets). An after hook gets the values that were written                                                                                                         |
+| `original`  | The values as they were stored before the write, or `null` on create                                                                                                                                                     |
+| `entry`     | The record as it was stored before the write, or `null` on create. An after hook gets it as the write left it. It's an entry as the [API](admin-api.md) returns one, a file as the media library has it, or a submission |
+| `user`      | The person making the change, `{ id, email, name }`, or `null` for a public form post, `sorlo import` or `sorlo migrate`                                                                                                 |
+| `source`    | Where the write came from: `admin`, `api` (a public form post), `mcp`, `assistant`, `bulk`, `import` or `migration`                                                                                                      |
+| `sorlo`     | [The SDK](sdk.md), going to the CMS's own API in its process, acting as `user`, as [below](#the-sorlo-api)                                                                                                               |
+| `system`    | The same, acting as no one, for the site's own writes                                                                                                                                                                    |
+| `context`   | One object that the hooks of a write share with the writes they make through `sorlo` and `system`, so a hook can tell its own writes apart                                                                               |
+| `warn`      | `warn(path, message)` adds a warning, which comes back beside a successful write                                                                                                                                         |
 
 ### Which values a hook gets
 
@@ -139,43 +140,41 @@ After hooks run once the write has committed, so a failing one can't undo it. It
 
 ## The sorlo API
 
-`sorlo` reads and writes content as the person making the change. Its writes take the path the admin's do, checks and hooks included, with the same `context`, so they can't stray from the schema either.
+`sorlo` is [the SDK](sdk.md), going to the CMS's own API in its process, acting as the person making the change. Its writes take the path every client's do, checks and hooks included, with the same `context`, so they can't stray from the schema either. It replies as the API does, so dates come as strings. `system` is the same, acting as no one, with what the site's own code can do: entries, files and forms.
 
-In a before hook, `sorlo` reads and writes inside the write's own transaction. So it sees what the write has done so far, such as a new page's parent, and its writes go with that write: they commit when it commits, and they're taken back when it's refused or fails, by this hook, a later one, Sorlo's own checks, or a failing import or migration. Their after hooks run once the write commits. In an after hook, the write has committed, so `sorlo`'s writes are writes of their own.
+In a before hook, both read and write inside the write's own transaction. So they see what the write has done so far, such as a new page's parent, and their writes go with that write: they commit when it commits, and they're taken back when it's refused or fails, by this hook, a later one, Sorlo's own checks, or a failing import or migration. Their after hooks run once the write commits. In an after hook, the write has committed, so their writes are writes of their own.
 
 ```ts
-const post = await sorlo.entries.get(id) // an entry as the admin API returns it, or null
-const { data, pagination } = await sorlo.entries.list('posts', {
-  where: [[{ field: 'values.category', op: '=', value: id }]],
-  order: { updatedAt: 'desc' },
-  page: 1,
-  perPage: 50,
-})
-await sorlo.entries.create('posts', { values, parentId, publish })
-await sorlo.entries.update(id, { values: { count: 3 }, publish })
-await sorlo.entries.publish(id) // and unpublish, archive, restore
-await sorlo.media.get(id)
+const post = await sorlo.entry(id).get({ drafts: true, stored: true }) // as the editor reads it
+const { data, pagination } = await sorlo
+  .entries('posts')
+  .drafts()
+  .query({ where: [[{ field: 'values.category', op: '=', value: id }]], order: { updatedAt: 'desc' } })
+  .paginate(50)
+await sorlo.entries('posts').create({ values, parentId, publish })
+await sorlo.entries('posts').update([{ id, values: { count: 3 } }], { publish })
+await sorlo.entry(id).save({ values, publish: true }) // and unpublish(), archive(), restore()
 await sorlo.media.update(id, { alt: 'A lighthouse at dusk' })
 ```
 
-- `list` takes the [admin list's query](admin-api.md): `where` groups joined by OR, each a list of conditions that must all match, `order`, `page`, `perPage` up to 100, and `archived`.
-- `update` merges the top-level fields named into the entry's values, as [bulk editing](bulk-editing.md) does, and keeps its parent unless `parentId` is given. `publish` publishes the save, and a type without drafts publishes every save.
-- Writes resolve `{ data, warnings }`. A refused write throws a `ValidationError`, whose `report` is the write's 422 report. Refusing it in a hook of its own doesn't refuse the write whose hook made it: uncaught, it fails that write as a server error instead.
-- Each write takes a last option, `{ skipPermissions: true }`, which writes without the person's permissions. With no person behind a write, as for a public form post, an import or a migration, `sorlo` can only read without it.
-- Hooks that write through `sorlo` set something in `context` to stop loops, such as an `afterSave` that updates a related entry whose own `afterSave` updates this one:
+- It has every method [the SDK](sdk.md) has. A hook's client serves every type, so its entries' values are typed loosely.
+- `entries(type).update` merges the top-level fields named into each entry's values, as [bulk editing](bulk-editing.md) does, and keeps its parent, while `entry(id).save` replaces its values, as the editor's save does, and moves a page with `parentId`. `publish` publishes the save, and a type without drafts publishes every save.
+- Writes resolve `{ data, warnings }`, and bulk writes a result for each entry. A refused write throws the SDK's `SorloError`, whose `report` is the write's 422 report. Refusing it in a hook of its own doesn't refuse the write whose hook made it: uncaught, it fails that write as a server error instead.
+- With no person behind a write, as for a public form post, an import or a migration, `sorlo` only reads. Write with `system`, whose writes record no person.
+- Hooks that write through the SDK set something in `context` to stop loops, such as an `afterSave` that updates a related entry whose own `afterSave` updates this one:
 
   ```ts
   afterSave: async ({ entry, sorlo, context }) => {
     if (context.syncing) return
     context.syncing = true
-    await sorlo.entries.update(entry.values.category, { values: { updated: entry.updatedAt } })
+    await sorlo.entries('categories').update([{ id: entry.values.category, values: { updated: entry.updatedAt } }])
   }
   ```
 
   Writes nested more than five deep throw, since that's likely a loop.
 
-- A before hook can't write its own entry or file through `sorlo`, since the save writes it after its hooks, over what the hook wrote. Return values from `beforeSave` instead, or write it in an after hook.
-- A content migration's before hooks can read through `sorlo`, but not write, since what they wrote would say it's from before the migration, which would then run on it again. Write in `afterSave`, which runs once the migration commits.
+- A before hook can't write its own entry or file through the SDK, since the save writes it after its hooks, over what the hook wrote. Return values from `beforeSave` instead, or write it in an after hook.
+- A content migration's before hooks can read through the SDK, but not write, since what they wrote would say it's from before the migration, which would then run on it again. Write in `afterSave`, which runs once the migration commits.
 
 ## Worked-out values
 
@@ -196,7 +195,7 @@ contentHooks: {
 },
 ```
 
-Keeping people from editing a field at all is for roles, which aren't here yet. A site can also work such values out in its own build instead, from what the delivery API returns, and store nothing.
+Keeping people from editing a field at all is for roles, which aren't here yet. A site can also work such values out in its own build instead, from what the API returns, and store nothing.
 
 ## Every write path
 

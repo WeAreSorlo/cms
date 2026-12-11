@@ -1,6 +1,6 @@
 import { createApp } from '../src/app'
 import { uuidv7 } from '../src/db'
-import { createApiKey } from '../src/delivery'
+import { createApiKey } from '../src/keys'
 import { hashToken } from '../src/passwords'
 import { db } from './database'
 import { setUp, types } from './fixtures'
@@ -63,16 +63,16 @@ const get = async (path: string, token = key) => {
 // The slugs of the blog posts a query finds
 const find = async (query: Record<string, unknown>) => {
   const params = new URLSearchParams(Object.entries(query).map(([name, value]) => [name, JSON.stringify(value)]))
-  const { status, body } = await get(`/entries/blog?${params}`)
+  const { status, body } = await get(`/types/blog/entries?${params}`)
   expect(status).toBe(200)
   return body.data.map((entry: { slug: string }) => entry.slug)
 }
 
-const rejects = async (query: string) => (await get(`/entries/blog?${query}`)).body
+const rejects = async (query: string) => (await get(`/types/blog/entries?${query}`)).body
 
 test('needs an API key, and stores only its hash', async () => {
-  expect(await get('/entries/blog', '')).toEqual({ status: 401, body: { message: 'Unauthenticated.' } })
-  expect((await get('/entries/blog', `${key}x`)).status).toBe(401)
+  expect(await get('/types/blog/entries', '')).toEqual({ status: 401, body: { message: 'Unauthenticated.' } })
+  expect((await get('/types/blog/entries', `${key}x`)).status).toBe(401)
 
   expect(key).toMatch(/^sorlo_[\w-]{43}$/)
   const { token_hash } = await db.selectFrom('api_keys').select('token_hash').executeTakeFirstOrThrow()
@@ -80,7 +80,7 @@ test('needs an API key, and stores only its hash', async () => {
 })
 
 test('lists live entries in the order they were made, a page at a time', async () => {
-  const { body } = await get('/entries/blog?perPage=3&page=2')
+  const { body } = await get('/types/blog/entries?perPage=3&page=2')
   expect(body).toEqual({
     data: [
       {
@@ -100,7 +100,7 @@ test('lists live entries in the order they were made, a page at a time', async (
   })
 
   // A singleton is a list of one
-  expect((await get('/entries/home')).body.data.map((entry: { id: string }) => entry.id)).toEqual([ids.home])
+  expect((await get('/types/home/entries')).body.data.map((entry: { id: string }) => entry.id)).toEqual([ids.home])
 })
 
 test('filters with groups of conditions, any group matching when all its conditions do', async () => {
@@ -177,7 +177,7 @@ test("rejects a query it can't check against the type", async () => {
   })
   expect(await rejects(`order=${encodeURIComponent('{"slug":"up"}')}`)).toEqual({ message: 'Sort slug asc or desc.' })
   expect(await rejects('perPage=500')).toEqual({ message: 'perPage must be a whole number from 1 to 100.' })
-  expect((await get('/entries/blog?page=0')).status).toBe(400)
+  expect((await get('/types/blog/entries?page=0')).status).toBe(400)
 })
 
 test('takes as many conditions and sort fields as a query needs, and like values of any length', async () => {
@@ -192,29 +192,29 @@ test('takes as many conditions and sort fields as a query needs, and like values
   const like = [[{ field: 'values.title', op: 'like', value: 'a'.repeat(1000) }]]
 
   for (const params of [{ where: groups }, { order }, { where: like }]) {
-    expect((await get(`/entries/blog?${query(params)}`)).status).toBe(200)
+    expect((await get(`/types/blog/entries?${query(params)}`)).status).toBe(200)
   }
 })
 
 test('finds one live entry by ID, slug or uri', async () => {
-  expect((await get(`/entries/blog/${ids.hello}`)).body.data.slug).toBe('hello-world')
-  expect((await get('/entries/blog/slug/hello-world')).body.data.id).toBe(ids.hello)
-  expect((await get('/entries/docs/uri/guide/install')).body.data.id).toBe(ids.install)
+  expect((await get(`/entries/${ids.hello}`)).body.data.slug).toBe('hello-world')
+  expect((await get('/types/blog/entries/slug/hello-world')).body.data.id).toBe(ids.hello)
+  expect((await get('/types/docs/entries/uri/guide/install')).body.data.id).toBe(ids.install)
 
   const notFound = { status: 404, body: { message: 'Not Found' } }
-  expect(await get(`/entries/blog/${ids.old}`)).toEqual(notFound)
-  expect(await get('/entries/blog/slug/old')).toEqual(notFound)
-  expect(await get(`/entries/docs/${ids.hello}`)).toEqual(notFound)
-  expect(await get('/entries/docs/slug/install')).toEqual(notFound)
-  expect(await get('/entries/blog/nope')).toEqual(notFound)
+  expect(await get(`/entries/${ids.old}`)).toEqual(notFound)
+  expect(await get('/types/blog/entries/slug/old')).toEqual(notFound)
+  expect(await get('/types/docs/entries/slug/hello-world')).toEqual(notFound)
+  expect(await get('/types/docs/entries/slug/install')).toEqual(notFound)
   expect(await get('/entries/nope')).toEqual(notFound)
+  expect(await get('/types/nope/entries')).toEqual(notFound)
 })
 
 test("any site's JavaScript can read entries and media, unless sorlo.config.ts names the sites that can", async () => {
   const browser = (origin: string, token = key) => ({ headers: { origin, authorization: `Bearer ${token}` } })
 
   // A browser asks first, without a key, for the methods and headers it may send
-  const preflight = await app.request('/v1/entries/blog', {
+  const preflight = await app.request('/v1/types/blog/entries', {
     method: 'OPTIONS',
     headers: {
       origin: 'https://example.org',
@@ -229,22 +229,15 @@ test("any site's JavaScript can read entries and media, unless sorlo.config.ts n
 
   // Every reply can be read, so a page can show a refusal's message
   for (const [path, token, status] of [
-    ['/entries/blog', key, 200],
-    [`/entries/blog/${ids.hello}`, key, 200],
+    ['/types/blog/entries', key, 200],
+    [`/entries/${ids.hello}`, key, 200],
     ['/media', key, 200],
-    ['/entries/blog', 'nope', 401],
-    ['/entries/blog?perPage=500', key, 400],
+    ['/types/blog/entries', 'nope', 401],
+    ['/types/blog/entries?perPage=500', key, 400],
   ] as const) {
     const reply = await app.request(`/v1${path}`, browser('https://example.org', token))
     expect(reply.status, path).toBe(status)
     expect(reply.headers.get('access-control-allow-origin'), path).toBe('*')
-  }
-
-  // Not the types, which only types pull reads, or the admin's API
-  for (const path of ['/types', '/api/types']) {
-    expect(
-      (await app.request(path, browser('https://example.org'))).headers.get('access-control-allow-origin'),
-    ).toBeNull()
   }
 
   // With origins, only those sites, so replies vary by the site asking
@@ -252,7 +245,7 @@ test("any site's JavaScript can read entries and media, unless sorlo.config.ts n
   const allowed = await listed.request('/v1/media', browser('https://example.com'))
   expect(allowed.headers.get('access-control-allow-origin')).toBe('https://example.com')
   expect(allowed.headers.get('vary')).toContain('Origin')
-  const other = await listed.request('/v1/entries/blog', browser('https://example.org'))
+  const other = await listed.request('/v1/types/blog/entries', browser('https://example.org'))
   expect(other.status).toBe(200)
   expect(other.headers.get('access-control-allow-origin')).toBeNull()
 })

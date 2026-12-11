@@ -1,22 +1,11 @@
 import { apiKeySchema } from '../src/schemas'
-import { api, errorMessage, shortDate } from './api'
+import { cms, errorMessage, reportOf, shortDate } from './api'
 import { CellText } from './entries'
 import { Badge, EmptyState, Loading, Notice, PageHeader, Panel, focusInvalid, useConfirm, useToast } from './ui'
 import Form, { FormHandle } from '@sorlo/forms'
+import type { ApiKey } from '@sorlo/sdk'
 import { CircleAlert, Copy, KeyRound, Plus, Trash2 } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
-
-// A key as the admin API returns it. Only the reply that makes it holds its token, since only its hash is kept.
-interface ApiKey {
-  id: string
-  name: string
-  scopes: Array<string>
-  createdAt: string
-  // Null for keys from sorlo make:api-key
-  createdBy: { id: string; name: string } | null
-  lastUsedAt: string | null
-  token?: string
-}
 
 // Who made a key and when
 // shortcut: a key whose user was deleted says the CLI too, since neither has a user; tell them apart once users can
@@ -35,8 +24,9 @@ export function KeyList() {
   const [error, setError] = useState('')
 
   useEffect(() => {
-    api('GET', '/keys')
-      .then(({ body }) => setKeys(body.data))
+    cms.keys
+      .list()
+      .then(setKeys)
       .catch((error) => setError(errorMessage(error)))
   }, [])
 
@@ -134,20 +124,22 @@ export function KeyEditor({ apiKey: loaded, token }: { apiKey?: ApiKey; token?: 
   const save = () =>
     act('save', async () => {
       if (!form.current?.validate().isValid) return showInvalid()
-      const { status, body } = apiKey
-        ? await api('PUT', `/keys/${apiKey.id}`, values)
-        : await api('POST', '/keys', values)
-
-      if (status === 422) {
-        form.current.applyReport(body)
+      try {
+        // The form checked its name
+        const key = values as { name: string }
+        const saved = apiKey ? await cms.keys.update(apiKey.id, key) : await cms.keys.create(key)
+        if (!apiKey) {
+          made = saved
+          return void (location.hash = `#/keys/${saved.id}`)
+        }
+        toast('Saved')
+        setApiKey(saved)
+      } catch (error) {
+        const report = reportOf(error)
+        if (!report) throw error
+        form.current?.applyReport(report)
         return showInvalid()
       }
-      if (!apiKey) {
-        made = body.data
-        return void (location.hash = `#/keys/${body.data.id}`)
-      }
-      toast('Saved')
-      setApiKey(body.data)
     })
 
   // It asks before the action starts, so the question's dialog hands focus back to Revoke
@@ -161,7 +153,7 @@ export function KeyEditor({ apiKey: loaded, token }: { apiKey?: ApiKey; token?: 
     })
     if (!sure) return
     act('revoke', async () => {
-      await api('DELETE', `/keys/${apiKey.id}`)
+      await cms.keys.delete(apiKey.id)
       toast(`Revoked ${apiKey.name}`)
       location.hash = '#/keys'
     })
@@ -222,11 +214,12 @@ export function KeyPage({ id }: { id: string }) {
   const [token] = useState(() => (made?.id === id ? made.token : undefined))
   useEffect(() => void (made = undefined), [])
 
-  // The admin API lists keys, rather than replying one
+  // The API lists keys, rather than replying one
   useEffect(() => {
-    api('GET', '/keys')
-      .then(({ body }) => {
-        const found = body.data.find((key: ApiKey) => key.id === id)
+    cms.keys
+      .list()
+      .then((keys) => {
+        const found = keys.find((key) => key.id === id)
         if (found) setApiKey(found)
         else setError("This key doesn't exist, or it was revoked.")
       })

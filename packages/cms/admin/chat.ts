@@ -1,7 +1,8 @@
 import type { ChatFile, ChatMessage, ReplyNotice } from '../src/chats'
 import type { Proposal } from '../src/proposals'
-import { api, errorMessage, pathOf } from './api'
+import { SorloError, cms, errorMessage, pathOf, reportOf } from './api'
 import type { ValidationReport } from '@sorlo/forms'
+import type { Paginated } from '@sorlo/sdk'
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 
 export type { ChatFile, ChatMessage, Proposal }
@@ -178,9 +179,9 @@ export function useAssistantState(on: boolean, me: string, onTypes?: () => Promi
         return
       }
       try {
-        const { body } = await api('GET', `/chats/${id}`)
+        const loaded = await cms.chats.get<SharedChat>(id)
         if (opened.current !== mine) return
-        const { messages, user, ...chat } = body.data
+        const { messages, user, ...chat } = loaded
         // Someone else's chat is read on the Chat page, and never becomes this person's to write in
         if (user.id !== me) return open(null)
         setChat(chat)
@@ -194,8 +195,9 @@ export function useAssistantState(on: boolean, me: string, onTypes?: () => Promi
 
   useEffect(() => {
     if (!on) return
-    api('GET', '/chats')
-      .then(({ body }) => {
+    cms.chats
+      .list<Paginated<Chat>>()
+      .then((body) => {
         setChats(body.data)
         setPage({ number: 1, last: body.pagination.lastPage })
       })
@@ -210,7 +212,7 @@ export function useAssistantState(on: boolean, me: string, onTypes?: () => Promi
   }, [on, open])
 
   const showMore = async () => {
-    const { body } = await api('GET', `/chats?page=${page.number + 1}`)
+    const body = await cms.chats.list<Paginated<Chat>>({ page: page.number + 1 })
     setChats((chats) => [...chats, ...body.data.filter((chat: Chat) => !chats.some((other) => other.id === chat.id))])
     setPage({ number: page.number + 1, last: body.pagination.lastPage })
   }
@@ -251,29 +253,33 @@ export function useAssistantState(on: boolean, me: string, onTypes?: () => Promi
     try {
       let id = to.chat?.id
       if (!id) {
-        const { body } = await api('POST', '/chats', {})
-        id = body.data.id as string
-        listed(body.data)
+        const made = await cms.chats.create<Chat>()
+        id = made.id
+        listed(made)
         if (here()) {
           remember(id)
-          setChat(body.data)
+          setChat(made)
         }
       }
-      const response = await fetch(`/api/chats/${id}/messages`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ text, page, files: files.map((file) => file.id) }),
-        signal: controller.signal,
-      })
-      if (response.status === 422) return unsent({ report: await response.json() })
-      if (response.status === 404) {
-        // Such as in another tab, so a new chat opens for it to go to instead
-        const why = unsent({ problem: "This chat has been deleted, so this wasn't sent. Sending it starts a new one." })
-        if (here()) open(null)
-        return why
-      }
-      if (!response.ok) {
-        const message = response.status < 500 && (await response.json().catch(() => null))?.message
+      let response: Response
+      try {
+        response = await cms.chats.send(
+          id,
+          { text, page, files: files.map((file) => file.id) },
+          { signal: controller.signal },
+        )
+      } catch (error) {
+        if (!(error instanceof SorloError)) throw error
+        if (error.report) return unsent({ report: error.report })
+        if (error.status === 404) {
+          // Such as in another tab, so a new chat opens for it to go to instead
+          const why = unsent({
+            problem: "This chat has been deleted, so this wasn't sent. Sending it starts a new one.",
+          })
+          if (here()) open(null)
+          return why
+        }
+        const message = error.status < 500 && (error.body as { message?: string } | undefined)?.message
         return unsent({ problem: message || "Something went wrong on the server, so this wasn't sent." })
       }
       stored = true
@@ -329,14 +335,16 @@ export function useAssistantState(on: boolean, me: string, onTypes?: () => Promi
     const typed: Array<string> = []
     if (!chat) return failed
     for (let start = 0; start < ids.length; start += 100) {
-      const route = action === 'skip' ? 'skip' : 'apply'
       const batch = { ids: ids.slice(start, start + 100), publish: action === 'publish' }
-      const { body } = await api('POST', `/chats/${chat.id}/proposals/${route}`, batch)
       // Skipping replies the proposals it skipped, and applying a result for each
       const results: Array<{ id: string; status: number; data?: Proposal; message?: string }> =
         action === 'skip'
-          ? body.data.map((proposal: Proposal) => ({ id: proposal.id, status: 200, data: proposal }))
-          : body.data
+          ? (await cms.chats.skip<Array<Proposal>>(chat.id, batch)).map((proposal) => ({
+              id: proposal.id,
+              status: 200,
+              data: proposal,
+            }))
+          : await cms.chats.apply(chat.id, batch)
       setDecided((all) => ({
         ...all,
         ...Object.fromEntries(results.flatMap(({ id, data }) => (data ? [[id, data]] : []))),
@@ -364,37 +372,40 @@ export function useAssistantState(on: boolean, me: string, onTypes?: () => Promi
     const id = current.current
     const mine = opened.current
     if (!id) return
-    const body = await api('GET', `/chats/${id}`).then(
-      (reply) => reply.body,
-      () => null,
-    )
-    if (!body || opened.current !== mine) return
-    const proposals = (body.data.messages as Array<ChatMessage>)
+    const loaded = await cms.chats.get<SharedChat>(id).catch(() => null)
+    if (!loaded || opened.current !== mine) return
+    const proposals = loaded.messages
       .flatMap((message) => (message.role === 'assistant' ? message.parts : []))
       .flatMap((part) => (part.type === 'step' ? (part.proposals ?? []) : []))
     setDecided((all) => ({ ...all, ...Object.fromEntries(proposals.map((proposal) => [proposal.id, proposal])) }))
   }
 
-  const upload = (file: File) => {
-    const body = new FormData()
-    body.append('file', file)
-    return api('POST', '/media', body).then(
-      ({ status, body }) => (status === 422 ? { problem: body.fields.file.messages.join(' ') } : { file: body.data }),
-      (error) => ({ problem: errorMessage(error) }),
+  const upload = (file: File) =>
+    cms.media.upload(file).then(
+      // ChatFile is the server's type, whose dates are Dates where the reply's are strings
+      ({ data }) => ({ file: data as unknown as ChatFile }),
+      (error) => {
+        const field = reportOf(error)?.fields.file as { messages: Array<string> } | undefined
+        return { problem: field ? field.messages.join(' ') : errorMessage(error) }
+      },
     )
-  }
 
   const rename = async (title: string) => {
     if (!chat) return
-    const { status, body } = await api('PUT', `/chats/${chat.id}`, { title })
-    if (status === 422) return body
-    setChat(body.data)
-    setChats((chats) => chats.map((other) => (other.id === chat.id ? body.data : other)))
+    try {
+      const renamed = await cms.chats.update<Chat>(chat.id, { title })
+      setChat(renamed)
+      setChats((chats) => chats.map((other) => (other.id === chat.id ? renamed : other)))
+    } catch (error) {
+      const report = reportOf(error)
+      if (report) return report
+      throw error
+    }
   }
 
   const remove = async () => {
     if (!chat) return
-    await api('DELETE', `/chats/${chat.id}`)
+    await cms.chats.delete(chat.id)
     setChats((chats) => chats.filter((other) => other.id !== chat.id))
     await open(null)
   }
@@ -412,7 +423,7 @@ export function useAssistantState(on: boolean, me: string, onTypes?: () => Promi
     send,
     stop: () => reply.current?.abort(),
     upload,
-    discard: (file) => void api('DELETE', `/media/${file.id}`).catch(() => {}),
+    discard: (file) => void cms.media.delete(file.id).catch(() => {}),
     rename,
     remove,
     me,

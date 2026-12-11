@@ -1,12 +1,12 @@
 import { createApp } from '../src/app'
 import { uuidv7 } from '../src/db'
-import { createApiKey } from '../src/delivery'
+import { createApiKey } from '../src/keys'
 import { registerPlugins } from '../src/plugins'
 import { ToolContext, callTool, tools } from '../src/tools'
 import type { ContentType } from '../src/types'
 import { typesFile } from '../src/typescript'
 import { db } from './database'
-import { setUp, types as fixtureTypes } from './fixtures'
+import { setUp, toolContext, types as fixtureTypes } from './fixtures'
 import { lexical } from '@sorlo/field-lexical/plugin'
 import { FSDriver } from 'flydrive/drivers/fs'
 import { tmpdir } from 'node:os'
@@ -76,7 +76,7 @@ afterAll(() => db.destroy())
 const send = async (method: string, path: string, body?: unknown) => {
   const headers: Record<string, string> = { cookie, origin: 'http://localhost' }
   if (body !== undefined) headers['content-type'] = 'application/json'
-  const response = await app.request(`/api${path}`, { method, headers, body: JSON.stringify(body) })
+  const response = await app.request(`/v1${path}`, { method, headers, body: JSON.stringify(body) })
   return { status: response.status, body: response.status === 204 ? null : await response.json() }
 }
 
@@ -162,7 +162,7 @@ test('delivery writes rich text as HTML, at any depth, linking to live entries b
     aside: { note: tree(paragraph(text('Aside', 2))) },
   })
 
-  const { body } = await deliver('/entries/articles/slug/article')
+  const { body } = await deliver('/types/articles/entries/slug/article')
   expect(body.data.values.body).toBe(
     '<h2>Hello &amp; welcome</h2>' +
       `<p>See <a href="/live-post" data-entry="${live.id}">this</a> and that<strong>!</strong></p>` +
@@ -181,10 +181,10 @@ test('rich text delivered as JSON comes as stored, and with() swaps its IDs, in 
   )
   await save('articles', { title: 'Article', slug: 'article', content })
 
-  const plain = await deliver('/entries/articles/slug/article')
+  const plain = await deliver('/types/articles/entries/slug/article')
   expect(plain.body.data.values.content).toEqual(content)
 
-  const resolved = (await deliver('/entries/articles/slug/article?with=["content"]')).body.data.values.content
+  const resolved = (await deliver('/types/articles/entries/slug/article?with=["content"]')).body.data.values.content
   const [first, media, block] = resolved.root.children
   expect(first.children[0].entry).toMatchObject({ id: live.id, slug: 'live-post' })
   expect(media.media).toMatchObject({ id: photo, url: `http://localhost/media/${photo}/photo.png` })
@@ -200,7 +200,7 @@ test('lexical() in plugins sets where entry links go, and only takes the fields 
   ).toEqual(["rating, from @sorlo/field-lexical, isn't one of the fields the CMS includes from it."])
   expect(registerPlugins([lexical({ entryLinks: { blog: ({ entry }) => `/blog/${entry.slug}` } })])).toEqual([])
   try {
-    const { body } = await deliver('/entries/articles/slug/article')
+    const { body } = await deliver('/types/articles/entries/slug/article')
     expect(body.data.values.body).toBe(`<p><a href="/blog/live-post" data-entry="${live.id}">this</a></p>`)
   } finally {
     registerPlugins([lexical()])
@@ -225,14 +225,7 @@ test('find and replace reaches rich text’s text nodes and modular blocks’ fi
     .insertInto('personal_tokens')
     .values({ id: token, user_id: userId, name: 'Tool', token_hash: uuidv7(), scopes: ['drafts'] })
     .execute()
-  const context: ToolContext = {
-    db,
-    types,
-    migrations: async () => ({}),
-    user: { id: userId, email: 'ada@example.com', name: 'Ada' },
-    origin: 'http://cms.test',
-    writes: { token },
-  }
+  const context = toolContext(app, { id: userId, email: 'ada@example.com', name: 'Ada' }, { token }, { types })
   const { isError, content } = await callTool(
     tools.find((tool) => tool.name === 'replace_text')!,
     context,
@@ -243,7 +236,7 @@ test('find and replace reaches rich text’s text nodes and modular blocks’ fi
     },
   )
   expect(isError, JSON.stringify(content)).toBeFalsy()
-  const { values } = (await send('GET', `/entries/${article.id}`)).body.data
+  const { values } = (await send('GET', `/entries/${article.id}?status=draft&values=stored`)).body.data
   expect(values.body).toEqual(
     tree(paragraph(text('Sorlo rocks'), { type: 'link', url: 'https://acme.test', children: [text('Sorlo')] })),
   )

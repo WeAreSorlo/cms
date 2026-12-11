@@ -77,7 +77,7 @@ afterAll(async () => {
 
 // The admin API, with the session cookie and the Origin header browsers send
 const admin = async (method: string, path: string, body?: unknown, to = app) => {
-  const response = await to.request(`/api${path}`, {
+  const response = await to.request(`/v1${path}`, {
     method,
     headers: { cookie, origin: 'http://localhost', 'content-type': 'application/json' },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -91,7 +91,7 @@ const valid = { name: 'Ada', email: 'ada@example.com', address: { town: 'Leeds' 
 let visitors = 0
 const submit = (values: object) =>
   app.request(
-    '/v1/forms/contact_us',
+    '/v1/forms/contact_us/submissions',
     { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(values) },
     { incoming: { socket: { remoteAddress: `203.0.113.${++visitors}` } } },
   )
@@ -227,7 +227,7 @@ test('uploads, changes to files and submissions write events too, spam included'
     .toBuffer()
   const body = new FormData()
   body.append('file', new File([bytes as BlobPart], 'dot.png'))
-  const uploaded = await app.request('/api/media', {
+  const uploaded = await app.request('/v1/media', {
     method: 'POST',
     headers: { cookie, origin: 'http://localhost' },
     body,
@@ -270,7 +270,7 @@ test('an event is written only when its change commits', async () => {
       'a.png',
     ),
   )
-  const response = await broken.request('/api/media', {
+  const response = await broken.request('/v1/media', {
     method: 'POST',
     headers: { cookie, origin: 'http://localhost' },
     body,
@@ -658,7 +658,7 @@ test('automations are checked, saved, listed and deleted through the admin API',
   expect((await admin('DELETE', `/automations/${created.id}`)).status).toBe(204)
   expect((await admin('GET', `/automations/${created.id}`)).status).toBe(404)
 
-  const signedOut = await app.request('/api/automations')
+  const signedOut = await app.request('/v1/automations')
   expect(signedOut.status).toBe(401)
 })
 

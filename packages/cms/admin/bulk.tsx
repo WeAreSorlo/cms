@@ -1,5 +1,5 @@
 import { idsOf } from '../src/fields'
-import { ContentType, Entry, api, count, errorMessage, formatValue, listView, titleOf, usePageView } from './api'
+import { ContentType, Entry, cms, count, errorMessage, formatValue, listView, titleOf, usePageView } from './api'
 import { AssistantContext, useBeside } from './chat'
 import { same } from './compare'
 import { CellText, FieldValue } from './entries'
@@ -736,10 +736,14 @@ export function BulkEditor({ type, ids }: { type: ContentType; ids: Array<string
 
   const load = async () => {
     if (!wanted.length) return setRows([])
-    const where = encodeURIComponent(JSON.stringify([[{ field: 'id', op: 'in', value: wanted }]]))
-    await api('GET', `/types/${type.name}/entries?perPage=100&where=${where}`)
-      .then(({ body }) => {
-        const found: Array<Entry> = wanted.flatMap((id) => body.data.filter((entry: Entry) => entry.id === id))
+    await cms
+      .entries(type.name)
+      .drafts()
+      .stored()
+      .where('id', 'in', wanted)
+      .paginate(100)
+      .then(({ data }) => {
+        const found: Array<Entry> = wanted.flatMap((id) => data.filter((entry) => entry.id === id))
         setRows(found.map((entry) => check({ entry, values: entry.values })))
         setGone(wanted.length - found.length)
       })
@@ -782,7 +786,7 @@ export function BulkEditor({ type, ids }: { type: ContentType; ids: Array<string
         values: changes(type.fields, row.values, row.entry.values),
       }))
       const results: Array<Result> = entries.length
-        ? (await api('PATCH', `/types/${type.name}/entries`, { publish, entries })).body.data
+        ? ((await cms.entries(type.name).update(entries, { publish })).data as Array<Result>)
         : []
 
       const sent = new Map(edited.map((row) => [row.entry.id, row]))

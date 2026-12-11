@@ -1,6 +1,6 @@
 import type { DraftEntry } from '../src'
 import { createApp } from '../src/app'
-import { createApiKey } from '../src/delivery'
+import { createApiKey } from '../src/keys'
 import { db } from './database'
 import { setUp, types } from './fixtures'
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from 'vitest'
@@ -37,7 +37,7 @@ afterAll(() => db.destroy())
 const send = async (method: string, path: string, body?: unknown, to = app) => {
   const headers: Record<string, string> = { cookie, origin: 'http://localhost' }
   if (body !== undefined) headers['content-type'] = 'application/json'
-  const response = await to.request(`/api${path}`, { method, headers, body: JSON.stringify(body) })
+  const response = await to.request(`/v1${path}`, { method, headers, body: JSON.stringify(body) })
   return response
 }
 const save = async (type: string, values: object, publish = false) =>
@@ -67,7 +67,7 @@ test('a function gets the saved draft as the delivery API replies it to a previe
     text: null,
   })
 
-  const delivered = await app.request('/v1/entries/blog?status=draft', {
+  const delivered = await app.request('/v1/types/blog/entries?status=draft', {
     headers: { authorization: `Bearer ${previewKey}` },
   })
   expect(seen).toEqual((await delivered.json()).data)
@@ -109,7 +109,7 @@ test("only http and https addresses are followed, and a function's failure is lo
 test("a type left out of previews has no preview, and the route needs a session, as the admin's do", async () => {
   const post = await save('blog', { title: 'Hello', slug: 'hello' })
   expect(await preview(post.id, createApp(db, types))).toEqual({ status: 404, location: null, text: none })
-  expect((await app.request(`/api/entries/${post.id}/preview`)).status).toBe(401)
+  expect((await app.request(`/v1/entries/${post.id}/preview`)).status).toBe(401)
 })
 
 test('previews are checked as the servers start: addresses must be http or https, and unknown types get a warning', () => {

@@ -6,7 +6,7 @@ import {
   SectionContext,
   TypesContext,
   allEntries,
-  api,
+  cms,
   count,
   date,
   errorMessage,
@@ -16,6 +16,7 @@ import {
   matchingOf,
   messageLines,
   personOf,
+  reportOf,
   shortDate,
   titleOf,
   tree,
@@ -172,7 +173,7 @@ const useTicks = (list: string) => useSyncExternalStore(watchTicks, () => ticksO
 // The names of the automations that any of some events trigger, each of which can run once for every entry an action
 // changes
 async function automationsOn(events: Array<string>) {
-  const automations: Array<{ name: string; triggers: Array<string> }> = (await api('GET', '/automations')).body.data
+  const automations = await cms.automations.list()
   return automations
     .filter((automation) => automation.triggers.some((event) => events.includes(event)))
     .map((automation) => automation.name)
@@ -189,8 +190,7 @@ const runsOnEach = (names: Array<string>, when: string) =>
 async function linkedOf(type: ContentType, ids: Array<string>) {
   let linked = 0
   for (let at = 0; at < ids.length; at += maxTicked) {
-    const { body } = await api('POST', `/types/${type.name}/entries/used-by`, { ids: ids.slice(at, at + maxTicked) })
-    linked += body.data.count
+    linked += await cms.entries(type.name).usedBy(ids.slice(at, at + maxTicked))
   }
   return linked
 }
@@ -268,7 +268,9 @@ export function EntryList({ type, archived = false, query }: { type: ContentType
   const filter = JSON.stringify(where)
   // The archive, search and filter the list shows, which its count and its last Select all were for
   const listing = `${archived}${filter}`
-  const order = sort ? { [`values.${sort.name}`]: sort.direction } : { createdAt: 'desc' }
+  const order: Record<string, 'asc' | 'desc'> = sort
+    ? { [`values.${sort.name}`]: sort.direction }
+    : { createdAt: 'desc' }
   const load = useCallback(async () => {
     const mine = ++loads.current
     try {
@@ -279,17 +281,13 @@ export function EntryList({ type, archived = false, query }: { type: ContentType
         return setError('')
       }
 
-      const params = new URLSearchParams({
-        archived: String(archived),
-        order: JSON.stringify(order),
-        page: String(page),
-      })
-      if (where.length) params.set('where', filter)
-      const { body } = await api('GET', `/types/${type.name}/entries?${params}`)
+      const query = cms.entries(type.name).drafts().stored().query({ where, order })
+      if (archived) query.archived()
+      const body = await query.paginate(15, page)
       if (mine !== loads.current) return
       // A page that isn't there now, as once its entries are archived, gives way to the last one that is
       if (page > body.pagination.lastPage) return setPage(body.pagination.lastPage)
-      setRows(body.data.map((entry: Entry) => ({ entry, depth: 0, index: 0, siblings: 1 })))
+      setRows(body.data.map((entry) => ({ entry, depth: 0, index: 0, siblings: 1 })))
       setPagination(body.pagination)
       setCounted(listing)
       setError('')
@@ -313,7 +311,10 @@ export function EntryList({ type, archived = false, query }: { type: ContentType
   }, [ended])
 
   const move = async (entry: Entry, position: number) => {
-    await api('PUT', `/entries/${entry.id}/position`, { position }).catch((error) => setError(errorMessage(error)))
+    await cms
+      .entry(entry.id)
+      .move(position)
+      .catch((error) => setError(errorMessage(error)))
     load()
   }
 
@@ -362,9 +363,9 @@ export function EntryList({ type, archived = false, query }: { type: ContentType
     setSelecting(true)
     setLineProblem('')
     try {
-      const params = new URLSearchParams({ archived: String(archived), order: JSON.stringify(order) })
-      if (where.length) params.set('where', filter)
-      const found: Array<string> = (await api('GET', `/types/${type.name}/entries/ids?${params}`)).body.data
+      const query = cms.entries(type.name).drafts().stored().query({ where, order })
+      if (archived) query.archived()
+      const found = await query.ids()
       setTicks((now) => ({ ...now, ticked: new Set([...now.ticked, ...found]), selected: { listing, ids: found } }))
       // So the line counts what the list holds now
       setReloads((count) => count + 1)
@@ -436,10 +437,7 @@ export function EntryList({ type, archived = false, query }: { type: ContentType
       while (left.length) {
         refused = []
         for (let at = 0; at < left.length; at += 100) {
-          const { body } = await api('POST', `/types/${type.name}/entries/${action}`, {
-            ids: left.slice(at, at + 100),
-          })
-          const results: Array<Result> = body.data
+          const results = (await cms.entries(type.name)[action](left.slice(at, at + 100))).data as Array<Result>
           // Those archived or deleted since untick too, and leave the last Select all, since they've left the list
           const finished = results.filter((result) => result.status !== 409 && result.status !== 422)
           refused.push(...results.filter((result) => result.status === 409))
@@ -869,7 +867,7 @@ export function EntryEditor({ type, entry: loaded }: { type: ContentType; entry?
   const assistant = useContext(AssistantContext)
 
   const loadVersions = useCallback(async () => {
-    if (entry) setVersions((await api('GET', `/entries/${entry.id}/versions`)).body.data)
+    if (entry) setVersions(await cms.entry(entry.id).versions.list())
   }, [entry?.id])
 
   useEffect(() => {
@@ -885,10 +883,10 @@ export function EntryEditor({ type, entry: loaded }: { type: ContentType; entry?
     touched: () => touched.current,
     reload: async () => {
       if (!entry) return
-      const { body } = await api('GET', `/entries/${entry.id}`)
-      setEntry(body.data)
-      show(body.data.values)
-      if (hierarchical) showParent(body.data.parentId)
+      const found = await cms.entry(entry.id).get({ drafts: true, stored: true })
+      setEntry(found)
+      show(found.values)
+      if (hierarchical) showParent(found.parentId)
       setRestoring(undefined)
       touched.current = interacted.current = false
       await loadVersions()
@@ -897,8 +895,10 @@ export function EntryEditor({ type, entry: loaded }: { type: ContentType; entry?
 
   useEffect(() => {
     if (!entry) return
-    api('GET', `/entries/${entry.id}/used-by`)
-      .then(({ body }) => setUsedBy(body.data))
+    cms
+      .entry(entry.id)
+      .usedBy()
+      .then(setUsedBy)
       .catch((error) => setProblem(errorMessage(error)))
   }, [entry?.id])
 
@@ -958,56 +958,60 @@ export function EntryEditor({ type, entry: loaded }: { type: ContentType; entry?
       if (!checked.isValid) return showInvalid(publish, checked)
       const body = { values, parentId, publish }
       const at = edits.current
-      const { status, body: reply } = entry
-        ? await api('PUT', `/entries/${entry.id}`, body)
-        : await api('POST', `/types/${type.name}/entries`, body)
+      try {
+        const reply = entry ? await cms.entry(entry.id).save(body) : await cms.entries(type.name).create(body)
+        const lines = messageLines(type.fields, reply.warnings)
+        setWarned(lines)
+        // A save that changes nothing leaves the entry as it was, and a publish of what's live publishes nothing
+        const changed =
+          !entry || reply.data.updatedAt !== entry.updatedAt || reply.data.publishedAt !== entry.publishedAt
+        toast(!changed ? 'No changes' : publish ? 'Published' : 'Saved')
+        if (!entry) {
+          warnedNext = { entryId: reply.data.id, lines }
+          return void (location.hash = `#/entries/${reply.data.id}`)
+        }
 
-      if (status === 422) {
-        form.current!.applyReport(reply)
+        setEntry(reply.data)
+        setRestoring(undefined)
+        if (edits.current === at) touched.current = interacted.current = false
+        // The assistant's proposals for the entry show its status as it is now
+        void assistant?.refresh()
+        await loadVersions()
+      } catch (error) {
+        const report = reportOf(error)
+        if (!report) throw error
+        form.current!.applyReport(report)
         // A hook's refusal of the whole entry, which no field shows
-        const whole: Array<string> = reply.fields?._entry?.messages ?? []
-        const failing = Object.entries(reply.fields ?? {}).some(
+        const whole: Array<string> = report.fields?._entry?.messages ?? []
+        const failing = Object.entries(report.fields ?? {}).some(
           ([name, field]: [string, any]) => name !== '_entry' && !field.isValid,
         )
         if (!failing) return setProblem(whole.join(' '))
-        await showInvalid(publish, reply)
+        await showInvalid(publish, report)
         if (whole.length) setProblem((shown) => `${whole.join(' ')} ${shown}`)
-        return
       }
-      const lines = messageLines(type.fields, reply.warnings)
-      setWarned(lines)
-      // A save that changes nothing leaves the entry as it was, and a publish of what's live publishes nothing
-      const changed = !entry || reply.data.updatedAt !== entry.updatedAt || reply.data.publishedAt !== entry.publishedAt
-      toast(!changed ? 'No changes' : publish ? 'Published' : 'Saved')
-      if (!entry) {
-        warnedNext = { entryId: reply.data.id, lines }
-        return void (location.hash = `#/entries/${reply.data.id}`)
-      }
-
-      setEntry(reply.data)
-      setRestoring(undefined)
-      if (edits.current === at) touched.current = interacted.current = false
-      // The assistant's proposals for the entry show its status as it is now
-      void assistant?.refresh()
-      await loadVersions()
     })
 
   const unpublish = () =>
     act('unpublish', async () => {
-      const { status, body } = await api('POST', `/entries/${entry!.id}/unpublish`)
-      // The site's hooks refused it
-      if (status === 422) throw new Error(messageLines(type.fields, body).join(' '))
-      setEntry(body.data)
-      setWarned(messageLines(type.fields, body.warnings))
-      toast('Unpublished')
-      primaryButton.current?.focus()
+      try {
+        const body = await cms.entry(entry!.id).unpublish()
+        setEntry(body.data)
+        setWarned(messageLines(type.fields, body.warnings))
+        toast('Unpublished')
+        primaryButton.current?.focus()
+      } catch (error) {
+        // The site's hooks refused it
+        const report = reportOf(error)
+        throw report ? new Error(messageLines(type.fields, report).join(' ')) : error
+      }
     })
 
   // Put an old version's values in the form, and a page's parent in its picker, for saving as the newest version. A
   // parent archived, deleted or moved under the page since can't take it back, so then the page keeps its own.
   const restoreVersion = (version: Version) =>
     act('version', async () => {
-      const { values, parentId: was } = (await api('GET', `/entries/${entry!.id}/versions/${version.number}`)).body.data
+      const { values, parentId: was } = await cms.entry(entry!.id).versions.get(version.number)
       show(values)
       const kept =
         hierarchical && was !== null && !tree(await allEntries(type), entry!.id).some((row) => row.entry.id === was)
@@ -1034,13 +1038,17 @@ export function EntryEditor({ type, entry: loaded }: { type: ContentType; entry?
   // shows the result, focus moves to the primary button: Restore, or Publish, or Save for a type without drafts
   const archiveOrRestore = (action: 'archive' | 'restore') =>
     act(action, async () => {
-      const { status, body } = await api('POST', `/entries/${entry!.id}/${action}`)
-      if (status === 422) throw new Error(messageLines(type.fields, body).join(' '))
-      flushSync(() => {
-        setEntry(body.data)
-        setWarned(messageLines(type.fields, body.warnings))
-      })
-      primaryButton.current?.focus()
+      try {
+        const body = await cms.entry(entry!.id)[action]()
+        flushSync(() => {
+          setEntry(body.data)
+          setWarned(messageLines(type.fields, body.warnings))
+        })
+        primaryButton.current?.focus()
+      } catch (error) {
+        const report = reportOf(error)
+        throw report ? new Error(messageLines(type.fields, report).join(' ')) : error
+      }
     })
 
   // Each asks first where it needs to, before the action starts, so the dialog hands focus back to its button
@@ -1065,7 +1073,7 @@ export function EntryEditor({ type, entry: loaded }: { type: ContentType; entry?
     })
     if (!sure) return
     act('delete', async () => {
-      await api('DELETE', `/entries/${entry!.id}`)
+      await cms.entry(entry!.id).delete()
       toast('Deleted')
       location.hash = `#/types/${type.name}/archive`
     })
@@ -1076,7 +1084,7 @@ export function EntryEditor({ type, entry: loaded }: { type: ContentType; entry?
   // Opens the saved draft on the site in a new tab, through the CMS, which works out its address as the tab opens
   const previews = useContext(PreviewsContext)
   const preview = entry && !archived && previews.includes(type.name) && (
-    <a className='sorlo-button' href={`/api/entries/${entry.id}/preview`} target='_blank' rel='noopener'>
+    <a className='sorlo-button' href={`/v1/entries/${entry.id}/preview`} target='_blank' rel='noopener'>
       <ExternalLink /> Preview<span className='cms-visually-hidden'>, the last save, in a new tab</span>
     </a>
   )
@@ -1220,8 +1228,10 @@ export function EntryPage({ id, types }: { id: string; types: Map<string, Conten
   const [error, setError] = useState('')
 
   useEffect(() => {
-    api('GET', `/entries/${id}`)
-      .then(({ body }) => setEntry(body.data))
+    cms
+      .entry(id)
+      .get({ drafts: true, stored: true })
+      .then(setEntry)
       .catch((error) => setError(errorMessage(error)))
   }, [id])
 
@@ -1263,8 +1273,10 @@ export function SingletonPage({ type }: { type: ContentType }) {
   const [error, setError] = useState('')
 
   useEffect(() => {
-    api('GET', `/types/${type.name}/singleton`)
-      .then(({ body }) => setEntry(body.data))
+    cms
+      .entries(type.name)
+      .singleton()
+      .then(setEntry)
       .catch((error) => setError(errorMessage(error)))
   }, [type])
 

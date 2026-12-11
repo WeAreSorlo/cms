@@ -1,6 +1,6 @@
 import { createApp } from '../src/app'
 import { uuidv7 } from '../src/db'
-import { createApiKey } from '../src/delivery'
+import { createApiKey } from '../src/keys'
 import { type ContentType, type SharedGroup, expandFields } from '../src/types'
 import { typesFile } from '../src/typescript'
 import { db } from './database'
@@ -149,7 +149,7 @@ test("the query builder sends the delivery API's query format", async () => {
     .orderBy('values.views', 'desc')
     .paginate(10)
 
-  expect(requests[0].pathname).toBe('/v1/entries/blog')
+  expect(requests[0].pathname).toBe('/v1/types/blog/entries')
   expect(Object.fromEntries(requests[0].searchParams)).toEqual({
     page: '1',
     perPage: '10',
@@ -280,7 +280,7 @@ test("a failed request throws a SorloError with the status and the API's message
 test('submit() sends a form its values as JSON, with no key needed', async () => {
   const values = { name: 'Ada', email: 'ada@example.com', address: { town: 'Leeds' } }
   const sent = await createClient({ url }).form('contact').submit(values)
-  expect(sent).toEqual({
+  expect(sent.data).toEqual({
     id: expect.any(String),
     version: 1,
     values: { ...values, subscribe: false, source: 'website' },
@@ -292,8 +292,8 @@ test('submit() sends a form its values as JSON, with no key needed', async () =>
     .submit({ ...values, email: 'nope' })
     .catch((error) => error)
   expect(invalid).toBeInstanceOf(SorloError)
-  expect(invalid).toMatchObject({ status: 422, message: "The values don't pass the form's checks." })
-  expect(invalid.body.fields.email).toEqual({ isValid: false, messages: ['A valid email address required.'] })
+  expect(invalid).toMatchObject({ status: 422, message: "The values don't pass their checks." })
+  expect(invalid.report.fields.email).toEqual({ isValid: false, messages: ['A valid email address required.'] })
 
   await expect(createClient({ url }).entries('blog').first()).rejects.toMatchObject({ status: 401 })
 })
@@ -306,6 +306,9 @@ test("get() replies a form's label and fields, for Sorlo Forms, with no key need
     version: 1,
     fields: contactFields,
     open: true,
+    embed: expect.any(String),
+    createdAt: expect.any(String),
+    updatedAt: expect.any(String),
   })
   await expect(
     createClient({ url })
@@ -354,15 +357,15 @@ test('generates a type for each content type, shared group and form, registered 
 })
 
 test('GET /types serves the generated types to keys with the types scope', async () => {
-  expect((await fetch(`${url}/types`)).status).toBe(401)
-  const refused = await fetch(`${url}/types`, { headers: { authorization: `Bearer ${key}` } })
+  expect((await fetch(`${url}/v1/types.ts`)).status).toBe(401)
+  const refused = await fetch(`${url}/v1/types.ts`, { headers: { authorization: `Bearer ${key}` } })
   expect({ status: refused.status, body: await refused.json() }).toEqual({
     status: 403,
     body: { message: "This key can't pull types. Make one that can with sorlo make:api-key --types." },
   })
 
   const typesKey = await createApiKey(db, 'Types', ['types'])
-  const response = await fetch(`${url}/types`, { headers: { authorization: `Bearer ${typesKey}` } })
+  const response = await fetch(`${url}/v1/types.ts`, { headers: { authorization: `Bearer ${typesKey}` } })
   expect(response.headers.get('content-type')).toMatch(/^text\/plain/)
   expect(await response.text()).toBe(generated())
 })

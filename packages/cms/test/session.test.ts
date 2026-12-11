@@ -21,7 +21,7 @@ beforeAll(async () => {
 afterAll(() => db.destroy())
 
 const signIn = (values: unknown, headers: Record<string, string> = {}) =>
-  app.request('/api/session', {
+  app.request('/v1/session', {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...headers },
     body: JSON.stringify(values),
@@ -72,16 +72,16 @@ test('signs in with a session cookie, then signs out', async () => {
   const token = cookie.split('=')[1]
   expect(await db.selectFrom('sessions').where('token_hash', '=', token).executeTakeFirst()).toBeUndefined()
 
-  const current = await app.request('/api/session', { headers: { cookie } })
+  const current = await app.request('/v1/session', { headers: { cookie } })
   expect((await current.json()).data.email).toBe('ada@example.com')
 
   // Browsers send an Origin header with a DELETE
-  const signOut = await app.request('/api/session', {
+  const signOut = await app.request('/v1/session', {
     method: 'DELETE',
     headers: { cookie, origin: 'http://localhost' },
   })
   expect(signOut.status).toBe(204)
-  expect((await app.request('/api/session', { headers: { cookie } })).status).toBe(401)
+  expect((await app.request('/v1/session', { headers: { cookie } })).status).toBe(401)
 })
 
 test('turns away a sign-in far larger than an email and a password, before reading it', async () => {
@@ -117,11 +117,11 @@ test('ignores expired sessions', async () => {
     .set({ expires_at: new Date(Date.now() - 1000) })
     .execute()
 
-  expect((await app.request('/api/session', { headers: { cookie } })).status).toBe(401)
+  expect((await app.request('/v1/session', { headers: { cookie } })).status).toBe(401)
 })
 
 test('refuses form posts from other sites', async () => {
-  const response = await app.request('/api/session', {
+  const response = await app.request('/v1/session', {
     method: 'POST',
     headers: { 'content-type': 'text/plain', origin: 'https://example.org' },
     body: JSON.stringify({ email: 'ada@example.com', password: 'correct horse' }),
@@ -132,14 +132,14 @@ test('refuses form posts from other sites', async () => {
 })
 
 test('replies { message } to unknown routes and server errors', async () => {
-  const notFound = await app.request('/api/nope')
+  const notFound = await app.request('/v1/nope')
   expect(notFound.status).toBe(404)
   expect(await notFound.json()).toEqual({ message: 'Not Found' })
 
   // Nothing listens on port 1, so the session lookup throws
   const unreachable = createDb('postgres://sorlo:sorlo@127.0.0.1:1/sorlo')
   const log = vi.spyOn(console, 'error').mockImplementation(() => {})
-  const response = await createApp(unreachable).request('/api/session', { headers: { cookie: 'sorlo_session=x' } })
+  const response = await createApp(unreachable).request('/v1/session', { headers: { cookie: 'sorlo_session=x' } })
 
   expect(response.status).toBe(500)
   expect(await response.json()).toEqual({ message: 'Server Error' })

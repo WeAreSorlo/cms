@@ -48,25 +48,25 @@ const as =
   (who: { cookie: string }, on = app) =>
   async (method: string, path: string, body?: unknown) => {
     const headers = { cookie: who.cookie, origin: 'http://localhost', 'content-type': 'application/json' }
-    const response = await on.request(`/api${path}`, { method, headers, body: JSON.stringify(body) })
+    const response = await on.request(`/v1${path}`, { method, headers, body: JSON.stringify(body) })
     return { status: response.status, body: response.status === 204 ? null : await response.json() }
   }
 
 // A post from someone not signed in, from an address, as the Node server gives it, to the host a request names
 const post = (path: string, values: unknown, ip = '198.51.100.1', on = app, host = 'http://localhost') =>
   on.request(
-    `${host}/api${path}`,
+    `${host}/v1${path}`,
     { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(values) },
     { incoming: { socket: { remoteAddress: ip } } },
   )
 
 const cookieFrom = (response: Response) => (response.headers.get('set-cookie') ?? '').split(';')[0]
 const tokenOf = (link: string) => link.split('/').pop()!
-const signedIn = async (cookie: string, on = app) => (await on.request('/api/session', { headers: { cookie } })).status
+const signedIn = async (cookie: string, on = app) => (await on.request('/v1/session', { headers: { cookie } })).status
 
 test('an invite is a link shown once, emailed from the site’s address, which joins with a name and password once', async () => {
   // The request's own address says something else, which neither link takes
-  const response = await app.request('http://evil.example/api/invites', {
+  const response = await app.request('http://evil.example/v1/invites', {
     method: 'POST',
     headers: { cookie: ada.cookie, origin: 'http://evil.example', 'content-type': 'application/json' },
     body: JSON.stringify({ email: 'Sam@Example.com' }),
@@ -654,7 +654,7 @@ test('an IPv4 address written as IPv6 counts as itself, from a socket or through
   const limited = createApp(db, types)
   const through = (visitor: string) =>
     limited.request(
-      '/api/session',
+      '/v1/session',
       {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-forwarded-for': `${visitor}, ::ffff:10.0.0.2` },
@@ -671,7 +671,7 @@ test('sign-in counts the visitor a proxy sorlo.config.ts lists forwards for', as
   const behind = createApp(db, types, { proxies: ['198.51.100.0/24'] })
   const guess = (visitor: string) =>
     behind.request(
-      '/api/session',
+      '/v1/session',
       {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-forwarded-for': visitor },

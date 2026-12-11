@@ -1,6 +1,6 @@
 import { createApp } from '../src/app'
 import { uuidv7 } from '../src/db'
-import { createApiKey } from '../src/delivery'
+import { createApiKey } from '../src/keys'
 import { db, url } from './database'
 import { contactFields, setUp, types } from './fixtures'
 import { sql } from 'kysely'
@@ -25,7 +25,7 @@ beforeAll(async () => {
 afterAll(() => db.destroy())
 
 const admin = async (method: string, path: string, body?: unknown, headers: Record<string, string> = { cookie }) => {
-  const response = await app.request(`/api${path}`, {
+  const response = await app.request(`/v1${path}`, {
     method,
     headers: { ...headers, origin: 'http://localhost', 'content-type': 'application/json' },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -70,7 +70,7 @@ test('anyone signed in lists, makes, edits and revokes keys, and only the reply 
     },
   })
   const { id, token } = made.body.data
-  expect(await use('/v1/entries/blog?status=draft', token)).toBe(200)
+  expect(await use('/v1/types/blog/entries?status=draft', token)).toBe(200)
 
   // Keys from the CLI have no user, and no reply but the one above holds a token or its hash
   const listed = await admin('GET', '/keys')
@@ -90,8 +90,8 @@ test('anyone signed in lists, makes, edits and revokes keys, and only the reply 
   // Editing changes what the key can do, and keeps the key itself
   const edited = await admin('PUT', `/keys/${id}`, { name: 'Site', scopes: ['types'] })
   expect(edited.body).toEqual({ data: { ...listed.body.data[1], name: 'Site', scopes: ['types'] } })
-  expect(await use('/v1/entries/blog?status=draft', token)).toBe(403)
-  expect(await use('/types', token)).toBe(200)
+  expect(await use('/v1/types/blog/entries?status=draft', token)).toBe(403)
+  expect(await use('/v1/types.ts', token)).toBe(200)
 
   for (const body of [{}, { name: '' }, { name: 'Site', scopes: ['admin'] }, { name: 'Site', scopes: 5 }]) {
     expect((await admin('POST', '/keys', body)).status).toBe(422)
@@ -102,11 +102,11 @@ test('anyone signed in lists, makes, edits and revokes keys, and only the reply 
 
   // Revoked, it's refused at once, everywhere
   expect(await admin('DELETE', `/keys/${id}`)).toEqual({ status: 204, body: null })
-  expect(await use('/v1/entries/blog', token)).toBe(401)
-  expect(await use('/types', token)).toBe(401)
+  expect(await use('/v1/types/blog/entries', token)).toBe(401)
+  expect(await use('/v1/types.ts', token)).toBe(401)
   expect((await admin('DELETE', `/keys/${id}`)).status).toBe(404)
   expect((await admin('GET', '/keys')).body.data.map((key: any) => key.name)).toEqual(['Command line'])
-  expect(await use('/v1/entries/blog', fromCli)).toBe(200)
+  expect(await use('/v1/types/blog/entries', fromCli)).toBe(200)
 
   // A key outlives the user who made it
   const grace = uuidv7()
@@ -130,10 +130,10 @@ test("a key is marked as used by each request it's sent with, at most once a min
   expect(await lastUsed('Delivery')).toBeNull()
 
   // Refused requests count too, since the key was sent and found
-  expect(await use('/v1/entries/blog', deliveryKey)).toBe(200)
-  expect(await use('/types', typesKey)).toBe(403)
+  expect(await use('/v1/types/blog/entries', deliveryKey)).toBe(200)
+  expect(await use('/v1/types.ts', typesKey)).toBe(403)
   const post = { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }
-  expect(await use('/v1/forms/contact', formsKey, post)).toBe(422)
+  expect(await use('/v1/forms/contact/submissions', formsKey, post)).toBe(422)
   for (const name of ['Delivery', 'Types', 'Forms']) expect(await lastUsed(name)).toBeInstanceOf(Date)
 
   // Sets the key's last use to a number of seconds before the database's time
@@ -157,13 +157,13 @@ test("a key is marked as used by each request it's sent with, at most once a min
     // After the minute, nor does it while another process has written it in the last one
     vi.advanceTimersByTime(60_000)
     const recent = await usedAgo(30)
-    expect(await use('/v1/entries/blog', deliveryKey)).toBe(200)
+    expect(await use('/v1/types/blog/entries', deliveryKey)).toBe(200)
     expect(await lastUsed('Delivery')).toEqual(recent)
 
     // Once both are a minute old, it is
     vi.advanceTimersByTime(60_000)
     const older = await usedAgo(60)
-    expect(await use('/v1/entries/blog', deliveryKey)).toBe(200)
+    expect(await use('/v1/types/blog/entries', deliveryKey)).toBe(200)
     expect((await lastUsed('Delivery'))!.getTime()).toBeGreaterThan(older!.getTime())
   } finally {
     vi.useRealTimers()
@@ -182,7 +182,7 @@ test('sorlo make:api-key --types --submit makes a key that pulls types and skips
     running.child.stdin!.end('Server\n')
     const { stdout } = await running
     expect(stdout).toContain("Created the key Server. Copy it now, since it can't be shown again:")
-    expect(await use('/types', stdout.trim().split('\n').at(-1)!)).toBe(200)
+    expect(await use('/v1/types.ts', stdout.trim().split('\n').at(-1)!)).toBe(200)
     expect(
       await db.selectFrom('api_keys').select(['scopes', 'created_by']).where('name', '=', 'Server').execute(),
     ).toEqual([{ scopes: ['types', 'submit'], created_by: null }])

@@ -1,6 +1,34 @@
-// A typed client for the Sorlo CMS's delivery API. It must never import server code.
+// A typed client for the Sorlo CMS's API, for sites, the admin, AI clients and the CMS's own code. It must never import
+// server code.
+import type {
+  Account,
+  ApiKey,
+  Automation,
+  AutomationRun,
+  BulkResult,
+  ContentType,
+  FieldLike,
+  FormVersion,
+  Invite,
+  MigrationCheck,
+  MigrationListing,
+  MigrationRun,
+  Person,
+  PersonalToken,
+  ReceivedSubmission,
+  SharedGroup,
+  SignedIn,
+  TypeMigration,
+  TypesReply,
+  ValidationReport,
+  Version,
+  VersionValues,
+  Written,
+} from './records'
 
-// An entry as the delivery API returns it. The file `npx sorlo types pull` writes narrows it for each content type.
+export type * from './records'
+
+// An entry as the API returns it. The file `npx sorlo types pull` writes narrows it for each content type.
 export interface Entry {
   id: string
   type: string
@@ -15,7 +43,8 @@ export interface Entry {
   publishedAt: string
 }
 
-// A file in the media library, as the delivery API returns it and with() resolves a media field
+// A file in the media library, as the API returns it and with() resolves a media field. createdBy, the id of who
+// uploaded it, comes to those who can see people, with a session or a personal token.
 export interface Media {
   id: string
   name: string
@@ -28,6 +57,7 @@ export interface Media {
   url: string
   createdAt: string
   updatedAt: string
+  createdBy?: string | null
 }
 
 // Each content type's entry, by type name, filled in by the pulled file through module augmentation
@@ -62,9 +92,16 @@ export interface SorloForm {
   version: number
   // Its fields, for the schema of a Sorlo Forms Form. The SDK doesn't depend on Sorlo Forms, so they're typed loosely,
   // in a way that Form's schema takes.
-  fields: Array<{ name: string; type: string; [setting: string]: any }>
+  fields: Array<FieldLike>
   // Whether it takes submissions. A closed form still serves its fields.
   open: boolean
+  // HTML for pasting it into a page, which posts to it by its id
+  embed: string
+  createdAt: string
+  updatedAt: string
+  // Who made and last changed it, for those who can see people
+  createdBy?: string | null
+  updatedBy?: string | null
 }
 
 // A submission as the CMS stored it
@@ -105,16 +142,36 @@ export type With<E extends Entry, K extends PropertyKey, D extends number = Defa
   ? E
   : Merge<E, Pick<ResolvedOf<E, D>, K & keyof ResolvedOf<E, D>>>
 
-// An entry as a preview reads it: its draft, which may never have been published, and whose fields can be empty at any
-// level, since drafts can be saved unfinished. Its links are to drafts too.
-export type Draft<E> = {
+// A linked entry as a preview reads it: its draft, which may never have been published, and whose fields can be empty
+// at any level, since drafts can be saved unfinished. Its links are to drafts too.
+export type LinkedDraft<E> = {
   [P in keyof E]: P extends 'values' ? Unfinished<E[P]> : P extends 'slug' | 'uri' | 'publishedAt' ? E[P] | null : E[P]
 }
+
+// What a draft adds for its editor
+export interface Editing {
+  // draft until it's published, then published, or changed once a newer version is saved
+  status: 'draft' | 'published' | 'changed'
+  // Its newest version's number, null before its first save, which a save can send to be refused if someone saved since
+  version: number | null
+  // The number of the version that's live
+  publishedVersion: number | null
+  archivedAt: string | null
+  // Who made and last changed it, for those who can see people
+  createdBy?: string | null
+  updatedBy?: string | null
+}
+
+// An entry as a read with status=draft gives it: its draft, with the editor's fields
+export type Draft<E> = LinkedDraft<E> & Editing
+
+// An entry as writes reply it, its values as they're saved
+export type EditedEntry = Draft<Entry>
 
 // Values that can be missing anywhere, but for the _layout that names a flexible block's layout, with linked entries as
 // drafts and media files as they are
 type Unfinished<T> = T extends Entry
-  ? Draft<T>
+  ? LinkedDraft<T>
   : T extends Media
     ? T
     : T extends Array<infer I>
@@ -125,10 +182,19 @@ type Unfinished<T> = T extends Entry
           }
         : T
 
-// What a query finds: entries with the fields K resolved, D levels deep, or for a preview, their drafts
-type Result<E extends Entry, K extends PropertyKey, D extends number, P extends boolean> = P extends true
-  ? Draft<With<E, K, D>>
-  : With<E, K, D>
+// What a query finds: entries with the fields K resolved, D levels deep, or for a preview, their drafts, and with S,
+// their values as they're saved
+type Result<
+  E extends Entry,
+  K extends PropertyKey,
+  D extends number,
+  P extends boolean,
+  S extends boolean = false,
+> = S extends true
+  ? Omit<P extends true ? Draft<E> : E, 'values'> & { values: Record<string, unknown> }
+  : P extends true
+    ? Draft<With<E, K, D>>
+    : With<E, K, D>
 
 // The fields with() can name: those that hold links, or any without pulled types
 type Linkable<E extends Entry> = [keyof ResolvedTypes<1>] extends [never] ? string : keyof ResolvedOf<E, 1> & string
@@ -138,7 +204,7 @@ export interface Paginated<E> {
   pagination: { page: number; perPage: number; total: number; lastPage: number }
 }
 
-type Operator =
+export type Operator =
   | '='
   | '!='
   | '>'
@@ -177,7 +243,8 @@ type Value<F, V, O extends Operator> = O extends 'exists' | 'not exists'
         ? [value: F extends 'slug' | 'uri' | `values.${string}` ? string : never]
         : [value: V]
 
-// A request the CMS refused or couldn't answer, with its HTTP status and the API's { message }
+// A request the CMS refused or couldn't answer, with its HTTP status and the API's { message }, or on a 422, its
+// validation report, for a Sorlo Forms form's applyReport
 export class SorloError extends Error {
   name = 'SorloError'
   status: number
@@ -188,31 +255,109 @@ export class SorloError extends Error {
     this.status = status
     this.body = body
   }
+
+  get report(): ValidationReport | undefined {
+    return this.status === 422 ? (this.body as ValidationReport) : undefined
+  }
 }
 
-interface Condition {
+// A filter's condition, as the API takes them in groups: an entry matches when every condition in any one group does
+export interface Condition {
   field: string
   op: Operator
   value?: unknown
 }
 
+// How a request reaches the CMS: a method, a path under its address, and JSON or FormData
+type Request = (method: string, path: string, body?: unknown) => Promise<any>
+
+// A query's parameters as the API takes them, objects and lists in JSON
+const queryOf = (params: Record<string, unknown>) => {
+  const query = new URLSearchParams()
+  for (const [name, value] of Object.entries(params)) {
+    if (value === undefined || value === false) continue
+    query.set(name, typeof value === 'object' ? JSON.stringify(value) : String(value))
+  }
+  const text = query.toString()
+  return text ? `?${text}` : ''
+}
+
+// What a list takes besides its filters: its sorting, page and page size
+export interface ListQuery {
+  where?: Array<Array<{ field: string; op: string; value?: unknown }>>
+  order?: Record<string, 'asc' | 'desc'>
+  page?: number
+  perPage?: number
+}
+
+// How a write saves an entry: its values, for a page its parent, whether it publishes, and the newest version it was
+// made from, which refuses the save with a 409 once someone has saved since
+export interface EntrySave {
+  values?: Record<string, unknown>
+  parentId?: string | null
+  publish?: boolean
+  version?: number | null
+}
+
+// What a find and replace takes: the text exactly as written and its replacement, and only these types' entries, or
+// only these entries, going on after where the last call stopped
+export interface Replacing {
+  find: string
+  replace: string
+  types?: Array<string>
+  ids?: Array<string>
+  after?: string
+}
+
+// How a search reads: which types, which page, and drafts or values as stored, as a read of one entry takes them
+export interface Searching {
+  types?: Array<string>
+  page?: number
+  perPage?: number
+  drafts?: boolean
+  stored?: boolean
+}
+
+// A lookup's entry, or null for a 404
+const orNull = <T>(found: Promise<T>) =>
+  found.catch((error) => {
+    if (error instanceof SorloError && error.status === 404) return null
+    throw error
+  })
+
 // A chainable query for one content type's entries, returning them with the fields K resolved, D levels deep, or their
-// drafts when P is true
+// drafts when P is true, and with S their values as saved. It also makes and acts on the type's entries.
 class EntriesQuery<
   E extends Entry,
   K extends PropertyKey = never,
   D extends number = DefaultDepth,
   P extends boolean = false,
+  S extends boolean = false,
 > {
-  #request: (params: URLSearchParams) => Promise<any>
+  #request: Request
+  #type: string
   // Groups joined by OR, each a list of conditions that must all match, as the API takes them
   #where: Array<Array<Condition>> = []
   #order: Record<string, 'asc' | 'desc'> = {}
   #with = new Set<string>()
   #depth?: number
+  #drafts: boolean
+  #stored = false
+  #archived = false
 
-  constructor(request: (params: URLSearchParams) => Promise<any>) {
+  constructor(request: Request, type: string, drafts: boolean) {
     this.#request = request
+    this.#type = type
+    this.#drafts = drafts
+  }
+
+  get #path() {
+    return `/v1/types/${encodeURIComponent(this.#type)}/entries`
+  }
+
+  // How the reads read: which copy, and how its values come
+  get #read() {
+    return { status: this.#drafts ? 'draft' : undefined, values: this.#stored ? 'stored' : undefined }
   }
 
   // A condition the entries must also match
@@ -241,37 +386,74 @@ class EntriesQuery<
     return this
   }
 
+  // Filters and sorting as the API takes them, such as from a list's filters or an AI client, in place of where() and
+  // orderBy(). The CMS checks them, since they're typed loosely.
+  query({
+    where,
+    order,
+  }: {
+    where?: Array<Array<{ field: string; op: string; value?: unknown }>>
+    order?: Record<string, 'asc' | 'desc'>
+  }) {
+    if (where) this.#where = where.map((group) => [...group]) as Array<Array<Condition>>
+    if (order) this.#order = { ...order }
+    return this
+  }
+
   // Relationship and media fields, or fields that hold them, to come with what they link to rather than IDs. The
   // entries they link to come with their own links too, down to the depth.
   with<F extends Linkable<E> = never>(...fields: Array<F>) {
     for (const field of fields) this.#with.add(field)
-    return this as unknown as EntriesQuery<E, K | F, D, P>
+    return this as unknown as EntriesQuery<E, K | F, D, P, S>
   }
 
   // How many levels of links with() resolves, the CMS's delivery.depth if not given
   depth<N extends Depth>(depth: N) {
     this.#depth = depth
-    return this as unknown as EntriesQuery<E, K, N, P>
+    return this as unknown as EntriesQuery<E, K, N, P, S>
+  }
+
+  // Drafts in place of what's live, with the editor's fields, which a preview key, a token or a session reads
+  drafts() {
+    this.#drafts = true
+    return this as unknown as EntriesQuery<E, K, D, true, S>
+  }
+
+  // Values as they're saved, such as rich text as its tree, for editing them. with() needs them as delivered.
+  stored() {
+    this.#stored = true
+    return this as unknown as EntriesQuery<E, never, D, P, true>
+  }
+
+  // The archive in place of the entries, which needs drafts()
+  archived() {
+    this.#archived = true
+    return this
+  }
+
+  #params() {
+    return {
+      ...this.#read,
+      archived: this.#archived,
+      where: this.#where.length ? this.#where : undefined,
+      order: Object.keys(this.#order).length ? this.#order : undefined,
+    }
   }
 
   // One page of entries, with { data, pagination }
-  paginate(perPage = 15, page = 1): Promise<Paginated<Result<E, K, D, P>>> {
-    const params = new URLSearchParams({ page: String(page), perPage: String(perPage) })
-    if (this.#where.length) params.set('where', JSON.stringify(this.#where))
-    if (Object.keys(this.#order).length) params.set('order', JSON.stringify(this.#order))
-    if (this.#with.size) params.set('with', JSON.stringify([...this.#with]))
-    if (this.#depth !== undefined) params.set('depth', String(this.#depth))
-    return this.#request(params)
+  paginate(perPage = 15, page = 1): Promise<Paginated<Result<E, K, D, P, S>>> {
+    const links = { with: this.#with.size ? [...this.#with] : undefined, depth: this.#depth }
+    return this.#request('GET', `${this.#path}${queryOf({ ...this.#params(), ...links, page, perPage })}`)
   }
 
   // The first matching entry, or null
-  async first(): Promise<Result<E, K, D, P> | null> {
+  async first(): Promise<Result<E, K, D, P, S> | null> {
     return (await this.paginate(1)).data[0] ?? null
   }
 
   // Every matching entry, fetching the pages in turn
   async all() {
-    const entries: Array<Result<E, K, D, P>> = []
+    const entries: Array<Result<E, K, D, P, S>> = []
     for (let page = 1, lastPage = 1; page <= lastPage; page++) {
       const { data, pagination } = await this.paginate(100, page)
       entries.push(...data)
@@ -279,13 +461,84 @@ class EntriesQuery<
     }
     return entries
   }
+
+  // The ids of every entry the query finds, in its order, up to 10,000, such as for selecting them all
+  async ids(): Promise<Array<string>> {
+    return (await this.#request('GET', `${this.#path}/ids${queryOf(this.#params())}`)).data
+  }
+
+  // One entry of the type, or null
+  #one(path: string): Promise<Result<E, K, D, P, S> | null> {
+    const links = { with: this.#with.size ? [...this.#with] : undefined, depth: this.#depth }
+    return orNull(
+      this.#request('GET', `${this.#path}${path}${queryOf({ ...this.#read, ...links })}`).then((r) => r.data),
+    )
+  }
+
+  find(id: string) {
+    return this.#one(`/${encodeURIComponent(id)}`)
+  }
+
+  // A top-level entry by its slug
+  bySlug(slug: string) {
+    return this.#one(`/slug/${encodeURIComponent(slug)}`)
+  }
+
+  // A page by its uri, such as guide/install
+  byUri(uri: string) {
+    return this.#one(`/uri/${uri.split('/').map(encodeURIComponent).join('/')}`)
+  }
+
+  // Makes an entry, as a draft unless it publishes, with its own id if it brings one, a UUID, which is refused with a 409
+  // once it's taken
+  create(entry: EntrySave & { id?: string }): Promise<Written<EditedEntry>> {
+    return this.#request('POST', this.#path, entry)
+  }
+
+  // Saves the changed fields of 1 to 100 entries, each on its own, with one publish for them all. One that names the
+  // version it was made from gets a 409 once someone has saved it since.
+  update(
+    entries: Array<{ id: string; values: Record<string, unknown>; version?: number | null }>,
+    { publish = false } = {},
+  ): Promise<{ data: Array<BulkResult<EditedEntry>> }> {
+    return this.#request('PATCH', this.#path, { entries, publish })
+  }
+
+  // Archives 1 to 100 entries, each with the pages under it
+  archive(ids: Array<string>): Promise<{ data: Array<BulkResult<EditedEntry>> }> {
+    return this.#request('POST', `${this.#path}/archive`, { ids })
+  }
+
+  // Restores 1 to 100 entries, parents first
+  restore(ids: Array<string>): Promise<{ data: Array<BulkResult<EditedEntry>> }> {
+    return this.#request('POST', `${this.#path}/restore`, { ids })
+  }
+
+  // How many of the entries, counting the pages under them, other entries link to
+  async usedBy(ids: Array<string>): Promise<number> {
+    return (await this.#request('POST', `${this.#path}/used-by`, { ids })).data.count
+  }
+
+  // A singleton's one entry, made the first time it's asked for
+  async singleton(): Promise<EditedEntry> {
+    return (await this.#request('GET', `/v1/types/${encodeURIComponent(this.#type)}/singleton`)).data
+  }
+}
+
+// How a read of one entry reads it
+export interface ReadOptions {
+  drafts?: boolean
+  stored?: boolean
+  with?: Array<string>
+  depth?: number
 }
 
 export interface ClientOptions<Preview extends boolean = boolean> {
-  // The CMS's address, such as https://cms.example.com
+  // The CMS's address, such as https://cms.example.com, or '' for the CMS this page came from, as the admin does
   url: string
-  // A key from `sorlo make:api-key`, which entries need. Forms take submissions without one, so browsers can send
-  // them, but a site's own server sends one from `sorlo make:api-key --submit`, so it isn't rate limited as one visitor.
+  // An API key from `sorlo make:api-key`, or a personal token, which acts as its maker. Without one, a browser on the
+  // CMS's own address sends its session. Forms take submissions without one, so browsers can send them, but a site's
+  // own server sends a key from `sorlo make:api-key --submit`, so it isn't rate limited as one visitor.
   token?: string
   // Reads drafts in place of what's live, for a site's preview, typing their values as unfinished. Every query sends
   // status=draft, which needs a key from `sorlo make:api-key --preview`, so keep the client on a server.
@@ -294,42 +547,159 @@ export interface ClientOptions<Preview extends boolean = boolean> {
   fetch?: typeof globalThis.fetch
 }
 
-export function createClient<Preview extends boolean = false>({
+// Entries of any type, with any values, for a client such as the admin that serves every type: createClient<false,
+// AnyTypes>()
+export type AnyTypes = Record<string, Entry>
+
+export function createClient<Preview extends boolean = false, Types extends object = Registered>({
   url,
   token,
   preview,
   fetch = globalThis.fetch,
 }: ClientOptions<Preview>) {
-  // fetch is called on its own, since browsers refuse it as a method of another object
-  const request = async (path: string, json?: unknown) => {
+  const base = url.replace(/\/+$/, '')
+
+  // The CMS's reply, or for a reply that isn't JSON, such as a stream, the response itself
+  const send = async (method: string, path: string, body?: unknown, signal?: AbortSignal) => {
     const headers: Record<string, string> = { accept: 'application/json' }
     if (token) headers.authorization = `Bearer ${token}`
-    if (json !== undefined) headers['content-type'] = 'application/json'
-    const response = await fetch(`${url.replace(/\/+$/, '')}${path}`, {
-      method: json === undefined ? 'GET' : 'POST',
+    const form = typeof FormData !== 'undefined' && body instanceof FormData
+    if (body !== undefined && !form) headers['content-type'] = 'application/json'
+    // fetch is called on its own, since browsers refuse it as a method of another object
+    const response = await fetch(`${base}${path}`, {
+      method,
       headers,
-      body: json === undefined ? undefined : JSON.stringify(json),
+      body: body === undefined ? undefined : form ? (body as FormData) : JSON.stringify(body),
+      signal,
     })
-    const body = await response.json().catch(() => undefined)
-    if (!response.ok || body === undefined) {
-      const failed =
-        response.status === 422 ? "The values don't pass the form's checks." : `The CMS replied ${response.status}.`
-      const message = body?.message ?? (response.ok ? "The CMS's reply isn't JSON." : failed)
-      throw new SorloError(message, response.status, body)
-    }
-    return body
+    if (response.ok) return response
+    const reply = await response.json().catch(() => undefined)
+    const failed =
+      response.status === 422 ? "The values don't pass their checks." : `The CMS replied ${response.status}.`
+    throw new SorloError(reply?.message ?? failed, response.status, reply)
   }
 
+  // The reply's JSON, null for a 204
+  const request: Request = async (method, path, body) => {
+    const response = await send(method, path, body)
+    if (response.status === 204) return null
+    const reply = await response.json().catch(() => undefined)
+    if (reply === undefined) throw new SorloError("The CMS's reply isn't JSON.", response.status)
+    return reply
+  }
+
+  // A reply's data
+  const data = async (method: string, path: string, body?: unknown) => (await request(method, path, body)).data
+  const id = encodeURIComponent
+
   return {
-    // A query for a content type's entries, such as cms.entries('blog'). Its type is written out so the SDK's built
-    // types keep Registered[T], which a site's pulled types fill in, rather than what it was when the SDK was built.
-    entries: <T extends keyof Registered & string>(
+    // Any route, for those a plugin adds, replying its JSON
+    request,
+
+    // A query for a content type's entries, such as cms.entries('blog'), which also makes and acts on them. Its type is
+    // written out so the SDK's built types keep Types[T], which a site's pulled types fill in, rather than what it was
+    // when the SDK was built.
+    entries: <T extends keyof Types & string>(
       type: T,
-    ): EntriesQuery<Extract<Registered[T], Entry>, never, DefaultDepth, Preview> =>
-      new EntriesQuery((params) => {
-        if (preview) params.set('status', 'draft')
-        return request(`/v1/entries/${encodeURIComponent(type)}?${params}`)
-      }),
+    ): EntriesQuery<Extract<Types[T], Entry>, never, DefaultDepth, Preview> =>
+      new EntriesQuery(request, type, !!preview),
+
+    // The entries with a text value that holds the text, in any field at any depth, ignoring case, across every type or
+    // those named, the most recently edited first: live copies, or with drafts their drafts
+    search: <O extends Searching = {}>(
+      text: string,
+      { drafts = preview, stored, types, ...options }: O = {} as O,
+    ): Promise<
+      Paginated<
+        O extends { drafts: false }
+          ? Entry
+          : O extends { drafts: true }
+            ? EditedEntry
+            : Preview extends true
+              ? EditedEntry
+              : Entry
+      >
+    > => {
+      const read = { status: drafts ? 'draft' : undefined, values: stored ? 'stored' : undefined }
+      return request('GET', `/v1/search${queryOf({ q: text, ...read, types: types?.join(','), ...options })}`)
+    },
+
+    // Replaces text exactly as written in the text fields of entries' drafts, saving up to 100 changed entries a call,
+    // each with how many replacements it made. after says where to go on from, more how many entries still mention it,
+    // others the other capitals it's written in, and left the types without drafts it left out, whose saves go live.
+    replace: (
+      change: Replacing,
+    ): Promise<{
+      data: Array<BulkResult<EditedEntry> & { replaced?: number }>
+      after: string | null
+      more: number
+      others: Array<string>
+      left: Array<string>
+    }> => request('POST', '/v1/replace', change),
+
+    // One entry by its id, of any type, such as one a relationship field holds
+    entry: (entry: string) => {
+      const path = `/v1/entries/${id(entry)}`
+      const versions = `${path}/versions`
+      return {
+        // Its live copy, or with drafts its draft, archived or not
+        get: <O extends ReadOptions = {}>(
+          options?: O,
+        ): Promise<
+          O extends { drafts: false }
+            ? Entry
+            : O extends { drafts: true }
+              ? EditedEntry
+              : Preview extends true
+                ? EditedEntry
+                : Entry
+        > => {
+          const { drafts = preview, stored, ...links } = options ?? {}
+          const read = { status: drafts ? 'draft' : undefined, values: stored ? 'stored' : undefined, ...links }
+          return data('GET', `${path}${queryOf(read)}`)
+        },
+        save: (save: EntrySave): Promise<Written<EditedEntry>> => request('PUT', path, save),
+        // Takes it off the live site, with the live pages under it, keeping its draft
+        unpublish: (): Promise<Written<EditedEntry>> => request('POST', `${path}/unpublish`),
+        archive: (): Promise<Written<EditedEntry>> => request('POST', `${path}/archive`),
+        restore: (): Promise<Written<EditedEntry>> => request('POST', `${path}/restore`),
+        // Deletes an archived entry for good, with the pages under it and its versions
+        delete: async () => void (await request('DELETE', path)),
+        // Moves a page among its siblings, counting from 0
+        move: (position: number): Promise<{ data: EditedEntry }> => request('PUT', `${path}/position`, { position }),
+        // The entries that link to it, archived ones included
+        usedBy: (): Promise<Array<EditedEntry>> => data('GET', `${path}/used-by`),
+        // The address of its Preview, which redirects to the site's page for its draft
+        previewUrl: `${base}${path}/preview`,
+        versions: {
+          list: (): Promise<Array<Version>> => data('GET', versions),
+          get: (number: number): Promise<VersionValues> => data('GET', `${versions}/${number}`),
+          // Names a version, or clears its name with an empty one
+          name: (number: number, name: string): Promise<Version> => data('PUT', `${versions}/${number}`, { name }),
+          delete: async (number: number) => void (await request('DELETE', `${versions}/${number}`)),
+        },
+      }
+    },
+
+    media: {
+      list: (query: ListQuery = {}): Promise<Paginated<Media>> => request('GET', `/v1/media${queryOf({ ...query })}`),
+      get: (media: string): Promise<Media> => data('GET', `/v1/media/${id(media)}`),
+      // One file, checked by its content
+      upload: (file: Blob, name?: string): Promise<Written<Media>> => {
+        const body = new FormData()
+        body.append('file', file, name)
+        return request('POST', '/v1/media', body)
+      },
+      // Changes the details given, keeping the others
+      update: (
+        media: string,
+        details: { name?: string; alt?: string | null; caption?: string | null },
+      ): Promise<Written<Media>> => request('PUT', `/v1/media/${id(media)}`, details),
+      delete: async (media: string) => void (await request('DELETE', `/v1/media/${id(media)}`)),
+      usedBy: (media: string): Promise<Array<EditedEntry>> => data('GET', `/v1/media/${id(media)}/used-by`),
+      // The file itself, as its URL serves it
+      file: async (media: string): Promise<Blob> => (await send('GET', `/media/${id(media)}/file`)).blob(),
+    },
 
     // A form by its name, such as cms.form('contact'), or by its ID, as a form field holds it. A name the pulled
     // types don't know is still an error, since a literal must be a known name, while an ID is any string
@@ -337,12 +707,169 @@ export function createClient<Preview extends boolean = false>({
       form: F & (string extends F ? unknown : keyof RegisteredForms),
     ) => ({
       // Its label, its fields for Sorlo Forms' Form, and whether it's open
-      get: async (): Promise<SorloForm> => (await request(`/v1/forms/${encodeURIComponent(form)}`)).data,
+      get: (): Promise<SorloForm> => data('GET', `/v1/forms/${id(form)}`),
 
       // Sends the values, resolving the submission as it was stored. Values that don't pass throw a SorloError with
-      // status 422, whose body is core's report, for a core form's applyReport.
-      submit: async (values: FormValues<F>): Promise<Submission<FormValues<F>>> =>
-        (await request(`/v1/forms/${encodeURIComponent(form)}`, values)).data,
+      // status 422, whose report is core's, for a core form's applyReport.
+      submit: (values: FormValues<F>): Promise<Written<Submission<FormValues<F>>>> =>
+        request('POST', `/v1/forms/${id(form)}/submissions`, values),
     }),
+
+    forms: {
+      list: (): Promise<Array<SorloForm>> => data('GET', '/v1/forms'),
+      // With its own id if it brings one, a UUID, which is refused with a 409 once it's taken, and closed with open
+      // false
+      create: (form: {
+        id?: string
+        label: string
+        name: string
+        fields: Array<FieldLike>
+        open?: boolean
+      }): Promise<SorloForm> => data('POST', '/v1/forms', form),
+      update: (form: string, changes: { label: string; name: string; fields: Array<FieldLike> }): Promise<SorloForm> =>
+        data('PUT', `/v1/forms/${id(form)}`, changes),
+      open: (form: string): Promise<SorloForm> => data('POST', `/v1/forms/${id(form)}/open`),
+      close: (form: string): Promise<SorloForm> => data('POST', `/v1/forms/${id(form)}/close`),
+      version: (form: string, number: number): Promise<FormVersion> =>
+        data('GET', `/v1/forms/${id(form)}/versions/${number}`),
+      // Its inbox, or its archive or spam
+      submissions: (
+        form: string,
+        query: Omit<ListQuery, 'where'> & { archived?: boolean; spam?: boolean } = {},
+      ): Promise<Paginated<ReceivedSubmission>> => request('GET', `/v1/forms/${id(form)}/submissions${queryOf(query)}`),
+    },
+
+    submissions: {
+      archive: (submission: string): Promise<Written<ReceivedSubmission>> =>
+        request('POST', `/v1/submissions/${id(submission)}/archive`),
+      restore: (submission: string): Promise<Written<ReceivedSubmission>> =>
+        request('POST', `/v1/submissions/${id(submission)}/restore`),
+      spam: (submission: string): Promise<Written<ReceivedSubmission>> =>
+        request('POST', `/v1/submissions/${id(submission)}/spam`),
+      notSpam: (submission: string): Promise<Written<ReceivedSubmission>> =>
+        request('POST', `/v1/submissions/${id(submission)}/not-spam`),
+    },
+
+    // The content types, and in sorlo dev, the type editor's changes, each writing its content migration
+    types: {
+      list: (): Promise<TypesReply> => request('GET', '/v1/types'),
+      create: (type: Partial<ContentType>): Promise<{ data: ContentType; migration: TypeMigration }> =>
+        request('POST', '/v1/types', type),
+      update: (name: string, type: Partial<ContentType>): Promise<{ data: ContentType; migration: TypeMigration }> =>
+        request('PUT', `/v1/types/${id(name)}`, type),
+      delete: (name: string): Promise<{ migration: TypeMigration }> => request('DELETE', `/v1/types/${id(name)}`),
+      // The TypeScript types of the entries and forms, as `npx sorlo types pull` writes them
+      pull: async () => (await send('GET', '/v1/types.ts')).text(),
+    },
+
+    groups: {
+      create: (group: Partial<SharedGroup>): Promise<{ data: SharedGroup; migration: TypeMigration }> =>
+        request('POST', '/v1/groups', group),
+      update: (name: string, group: Partial<SharedGroup>): Promise<{ data: SharedGroup; migration: TypeMigration }> =>
+        request('PUT', `/v1/groups/${id(name)}`, group),
+      delete: (name: string): Promise<{ migration?: TypeMigration }> => request('DELETE', `/v1/groups/${id(name)}`),
+    },
+
+    migrations: {
+      list: (): Promise<MigrationListing> => request('GET', '/v1/migrations'),
+      // Runs what waits, given the listing's waiting, so it runs only what was listed
+      run: (waiting: string | null): Promise<MigrationRun> => data('POST', '/v1/migrations/run', { waiting }),
+      check: (): Promise<MigrationCheck> => data('GET', '/v1/migrations/check'),
+    },
+
+    automations: {
+      // Every automation, or those a form's submissions can run
+      list: (query: { form?: string } = {}): Promise<Array<Automation>> =>
+        data('GET', `/v1/automations${queryOf(query)}`),
+      get: (automation: string): Promise<Automation> => data('GET', `/v1/automations/${id(automation)}`),
+      create: (automation: Partial<Automation>): Promise<Automation> => data('POST', '/v1/automations', automation),
+      update: (automation: string, changes: Partial<Automation>): Promise<Automation> =>
+        data('PUT', `/v1/automations/${id(automation)}`, changes),
+      delete: async (automation: string) => void (await request('DELETE', `/v1/automations/${id(automation)}`)),
+      runs: (automation: string, query: Omit<ListQuery, 'where'> = {}): Promise<Paginated<AutomationRun>> =>
+        request('GET', `/v1/automations/${id(automation)}/runs${queryOf(query)}`),
+    },
+
+    keys: {
+      list: (): Promise<Array<ApiKey>> => data('GET', '/v1/keys'),
+      // Its token is in this reply alone
+      create: (key: { name: string; scopes?: Array<string> }): Promise<ApiKey> => data('POST', '/v1/keys', key),
+      update: (key: string, changes: { name: string; scopes?: Array<string> }): Promise<ApiKey> =>
+        data('PUT', `/v1/keys/${id(key)}`, changes),
+      delete: async (key: string) => void (await request('DELETE', `/v1/keys/${id(key)}`)),
+    },
+
+    people: {
+      list: (query: { removed?: boolean } = {}): Promise<Array<Person>> => data('GET', `/v1/users${queryOf(query)}`),
+      get: (person: string): Promise<Person> => data('GET', `/v1/users/${id(person)}`),
+      remove: (person: string): Promise<Person> => data('POST', `/v1/users/${id(person)}/remove`),
+      // A reset link to pass on, which works once
+      reset: (person: string): Promise<{ link: string; expiresAt: string }> =>
+        data('POST', `/v1/users/${id(person)}/reset`),
+    },
+
+    invites: {
+      list: (): Promise<Array<Invite>> => data('GET', '/v1/invites'),
+      // Its link is in this reply alone
+      create: (invite: { email: string }): Promise<Invite> => data('POST', '/v1/invites', invite),
+      delete: async (invite: string) => void (await request('DELETE', `/v1/invites/${id(invite)}`)),
+    },
+
+    // The signed-in person's own account
+    account: {
+      get: (): Promise<Account> => data('GET', '/v1/account'),
+      update: (changes: Record<string, unknown>): Promise<Account> => data('PUT', '/v1/account', changes),
+      // Signs out every other session
+      signOutElsewhere: async () => void (await request('DELETE', '/v1/account/sessions')),
+    },
+
+    // The signed-in person's personal tokens, for AI clients
+    tokens: {
+      list: (): Promise<Array<PersonalToken>> => data('GET', '/v1/tokens'),
+      // Its token is in this reply alone
+      create: (made: { name: string; scopes?: Array<string> }): Promise<PersonalToken> =>
+        data('POST', '/v1/tokens', made),
+      update: (token: string, changes: { scopes: Array<string> }): Promise<PersonalToken> =>
+        data('PUT', `/v1/tokens/${id(token)}`, changes),
+      delete: async (token: string) => void (await request('DELETE', `/v1/tokens/${id(token)}`)),
+    },
+
+    // The admin's assistant: the signed-in person's chats, typed by the admin, which knows their parts
+    chats: {
+      list: <T = unknown>(query: { page?: number } = {}): Promise<T> => request('GET', `/v1/chats${queryOf(query)}`),
+      create: <T = unknown>(chat: Record<string, unknown> = {}): Promise<T> => data('POST', '/v1/chats', chat),
+      get: <T = unknown>(chat: string): Promise<T> => data('GET', `/v1/chats/${id(chat)}`),
+      update: <T = unknown>(chat: string, changes: Record<string, unknown>): Promise<T> =>
+        data('PUT', `/v1/chats/${id(chat)}`, changes),
+      delete: async (chat: string) => void (await request('DELETE', `/v1/chats/${id(chat)}`)),
+      // Sends a message, replying the stream of the assistant's reply, which the signal stops
+      send: (chat: string, message: Record<string, unknown>, { signal }: { signal?: AbortSignal } = {}) =>
+        send('POST', `/v1/chats/${id(chat)}/messages`, message, signal),
+      apply: <T = unknown>(chat: string, proposals: { ids: Array<string>; publish?: boolean }): Promise<T> =>
+        data('POST', `/v1/chats/${id(chat)}/proposals/apply`, proposals),
+      skip: <T = unknown>(chat: string, proposals: { ids: Array<string> }): Promise<T> =>
+        data('POST', `/v1/chats/${id(chat)}/proposals/skip`, proposals),
+    },
+
+    // Signing in to the admin, in a browser on the CMS's address, whose session is a cookie
+    session: {
+      get: (): Promise<SignedIn> => data('GET', '/v1/session'),
+      signIn: (credentials: { email: string; password: string }): Promise<SignedIn> =>
+        data('POST', '/v1/session', credentials),
+      signOut: async () => void (await request('DELETE', '/v1/session')),
+      // Whether the first account can be made, and making it with the code the server printed
+      setup: (): Promise<{ open: boolean }> => data('GET', '/v1/session/setup'),
+      makeFirst: (account: { name: string; email: string; password: string; code: string }): Promise<SignedIn> =>
+        data('POST', '/v1/session/setup', account),
+      // Joining with an invite's link
+      join: (invite: { token: string; name: string; password: string }): Promise<SignedIn> =>
+        data('POST', '/v1/session/invite', invite),
+      forgot: (person: { email: string }): Promise<{ message: string }> =>
+        request('POST', '/v1/session/forgot', person),
+      reset: (reset: { token: string; password: string }): Promise<SignedIn> =>
+        data('POST', '/v1/session/reset', reset),
+    },
   }
 }
+
+export type Client = ReturnType<typeof createClient>

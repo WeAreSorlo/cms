@@ -1,9 +1,14 @@
-import { uuidv7 } from '../src/db'
+import { type Principal, everything, tokenActions } from '../src/access'
+import { inProcess } from '../src/client'
+import { Database, uuidv7 } from '../src/db'
 import { loadMigrations, migrate, migrationsDir } from '../src/migrator'
 import { hashToken } from '../src/passwords'
+import type { ToolContext } from '../src/tools'
 import type { ContentType } from '../src/types'
 import { db, resetDb } from './database'
 import type { FieldSchema } from '@sorlo/forms'
+import type { Hono } from 'hono'
+import type { Kysely } from 'kysely'
 
 // One content type of each structure
 export const blog: ContentType = {
@@ -163,4 +168,31 @@ export async function setUp() {
     .execute()
 
   return { userId: id, cookie: 'sorlo_session=test-token' }
+}
+
+// The tools' context, reading through the SDK in this process as the person, or with writes through a token, as that
+// token, with Save drafts and with publish, Publish changes too
+export function toolContext(
+  app: Pick<Hono<any>, 'request'>,
+  user: { id: string; email: string; name: string },
+  writes?: ToolContext['writes'],
+  { db: through = db, types: all = types }: { db?: Kysely<Database>; types?: Map<string, ContentType> } = {},
+): ToolContext {
+  const principal: Principal =
+    writes && 'token' in writes
+      ? {
+          kind: 'token',
+          user,
+          id: writes.token,
+          allowed: tokenActions(['drafts', ...(writes.publish ? ['publish'] : [])], !!writes.publish),
+        }
+      : { kind: 'session', user, allowed: everything }
+  return {
+    cms: inProcess(app, { principal, db: through === db ? undefined : through }, 'http://cms.test'),
+    db: through,
+    types: all,
+    migrations: async () => ({}),
+    user,
+    ...(writes && { writes }),
+  }
 }

@@ -30,9 +30,9 @@ The same pages come with `@sorlo/cms`, in `node_modules/@sorlo/cms/docs/`, match
 
 ## Building a frontend
 
-- [The SDK](sdk.md): the typed client for the delivery API
-- [The API](api.md): API keys, the delivery API and its replies
-- [The admin API](admin-api.md): the routes the admin calls
+- [The SDK](sdk.md): the typed client for the API
+- [The API](api.md): one API for every client, what each credential can do, API keys, reading content and its replies
+- [Editing through the API](admin-api.md): the routes the admin and AI clients edit with
 
 ## AI
 

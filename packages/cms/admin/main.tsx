@@ -4,8 +4,9 @@ import {
   GroupsContext,
   PreviewsContext,
   SharedGroup,
+  SorloError,
   TypesContext,
-  api,
+  cms,
   pathOf,
   pluginInputs,
 } from './api'
@@ -183,12 +184,15 @@ function App() {
 
   useEffect(() => {
     const load = async () => {
-      const response = await fetch('/api/session')
-      if (response.ok) return setUser((await response.json()).data)
-      const reply = await fetch('/api/session/setup')
-        .then((setup) => setup.json())
-        .catch(() => null)
-      setSetup(reply?.data?.open === true)
+      // Any refusal, such as a 401, means no session, while a server that can't be reached shows sign-in without asking
+      // whether setup is open
+      const signedIn = await cms.session.get().catch((error) => {
+        if (error instanceof SorloError) return null
+        throw error
+      })
+      if (signedIn) return setUser(signedIn)
+      const reply = await cms.session.setup().catch(() => null)
+      setSetup(reply?.open === true)
       setUser(null)
     }
     load().catch(() => setUser(null))
@@ -196,7 +200,7 @@ function App() {
 
   // Loaded again after each change in the type editor or through the assistant, with the shared groups
   const reloadTypes = useCallback(async () => {
-    const { body } = await api('GET', '/types')
+    const body = await cms.types.list()
     const loaded = new Map<string, ContentType>(body.data.map((type: ContentType) => [type.name, type]))
     setTypes(loaded)
     setGroups(new Map(body.groups.map((group: SharedGroup) => [group.name, group])))
@@ -213,7 +217,10 @@ function App() {
   }, [user, reloadTypes])
 
   const signOut = async () => {
-    await fetch('/api/session', { method: 'DELETE' })
+    // Signed out here even when the server refuses, but not when it can't be reached, since the session still works
+    await cms.session.signOut().catch((error) => {
+      if (!(error instanceof SorloError)) throw error
+    })
     setUser(null)
   }
 

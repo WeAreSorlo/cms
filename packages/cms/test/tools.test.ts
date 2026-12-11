@@ -3,7 +3,7 @@ import { uuidv7 } from '../src/db'
 import { ToolContext, callTool, maxReply, tools } from '../src/tools'
 import type { ContentType } from '../src/types'
 import { db } from './database'
-import { blog, contactFields, setUp, types } from './fixtures'
+import { blog, contactFields, setUp, toolContext, types } from './fixtures'
 import { afterAll, beforeAll, expect, test } from 'vitest'
 
 // The CMS's tools for AI, called as the MCP server and the assistant call them, each within its reply's cap
@@ -16,14 +16,14 @@ let context: ToolContext
 beforeAll(async () => {
   ;({ cookie, userId } = await setUp())
   const user = { id: userId, email: 'ada@example.com', name: 'Ada' }
-  context = { db, types, migrations: async () => ({}), user, origin: 'http://cms.test' }
+  context = toolContext(app, user)
 })
 
 afterAll(() => db.destroy())
 
 const send = async (method: string, path: string, body?: unknown) => {
   const headers = { cookie, origin: 'http://localhost', 'content-type': 'application/json' }
-  const response = await app.request(`/api${path}`, { method, headers, body: JSON.stringify(body) })
+  const response = await app.request(`/v1${path}`, { method, headers, body: JSON.stringify(body) })
   return (await response.json()).data
 }
 
@@ -277,16 +277,16 @@ test('list_forms gives forms with their fields, and never their submissions', as
     .execute()
 
   const { text } = await call('list_forms')
-  expect(JSON.parse(text!).data).toEqual([
-    {
-      id,
-      name: 'contact',
-      label: 'Contact us',
-      version: 1,
-      fields: JSON.parse(JSON.stringify(contactFields)),
-      open: true,
-    },
-  ])
+  const [form] = JSON.parse(text!).data
+  expect(form).toMatchObject({
+    id,
+    name: 'contact',
+    label: 'Contact us',
+    version: 1,
+    fields: JSON.parse(JSON.stringify(contactFields)),
+    open: true,
+  })
+  expect(form).not.toHaveProperty('embed')
   expect(text).not.toContain('lin@example.com')
 
   expect((await reply('list_forms', { names: ['contact'] })).data).toHaveLength(1)

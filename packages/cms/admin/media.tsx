@@ -1,5 +1,16 @@
 import { mediaSchema } from '../src/schemas'
-import { ContentType, Entry, TypesContext, api, date, errorMessage, messageLines, titleOf, usePageView } from './api'
+import {
+  ContentType,
+  Entry,
+  TypesContext,
+  cms,
+  date,
+  errorMessage,
+  messageLines,
+  reportOf,
+  titleOf,
+  usePageView,
+} from './api'
 import { useBeside } from './chat'
 import { fieldChoicesOf, filterOf, whereOf } from './lists'
 import {
@@ -20,6 +31,7 @@ import {
   useToast,
 } from './ui'
 import Form, { FieldSchema, FormHandle, Modal } from '@sorlo/forms'
+import type { Media } from '@sorlo/sdk'
 import {
   CircleAlert,
   FileAudio,
@@ -33,19 +45,7 @@ import {
 } from 'lucide-react'
 import { DragEvent, MouseEvent, useContext, useEffect, useRef, useState } from 'react'
 
-// A media file as the admin API returns it
-export interface Media {
-  id: string
-  name: string
-  mime: string
-  size: number
-  width: number | null
-  height: number | null
-  alt: string | null
-  caption: string | null
-  url: string
-  createdAt: string
-}
+export type { Media }
 
 // A search on names, and chips for the kinds of file, each a condition on the file's mime
 const searchSchema: Array<FieldSchema> = [
@@ -193,15 +193,18 @@ export function MediaLibrary({ pick, query }: { pick?: Pick; query?: string }) {
   const groupsKey = JSON.stringify(groups)
 
   useEffect(() => {
-    const params = new URLSearchParams({ order: '{"createdAt":"desc"}', page: String(page), perPage: '24' })
-    if (groups.length) params.set('where', groupsKey)
-
     // A slow reply to an earlier search mustn't replace a newer one
     let current = true
-    api('GET', `/media?${params}`)
-      .then(({ body }) => {
+    cms.media
+      .list({
+        order: { createdAt: 'desc' },
+        page,
+        perPage: 24,
+        where: groups.length ? groups : undefined,
+      })
+      .then((reply) => {
         if (!current) return
-        setList(body)
+        setList(reply)
         setError('')
       })
       .catch((error) => current && setError(errorMessage(error)))
@@ -222,13 +225,11 @@ export function MediaLibrary({ pick, query }: { pick?: Pick; query?: string }) {
     const taken = files.filter(takes)
     for (const [index, file] of taken.entries()) {
       setProgress(`Uploading ${index + 1} of ${taken.length}…`)
-      const body = new FormData()
-      body.append('file', file)
       try {
-        const { status, body: reply } = await api('POST', '/media', body)
-        if (status === 422) failed.push(`${file.name}: ${messageLines(mediaSchema, reply).join(' ')}`)
+        await cms.media.upload(file)
       } catch (error) {
-        failed.push(`${file.name}: ${errorMessage(error)}`)
+        const report = reportOf(error)
+        failed.push(`${file.name}: ${report ? messageLines(mediaSchema, report).join(' ') : errorMessage(error)}`)
       }
     }
     setProgress('')
@@ -425,8 +426,9 @@ function MediaEditor({ media: loaded, onClose }: { media: Media; onClose: () => 
   const toast = useToast()
 
   useEffect(() => {
-    api('GET', `/media/${loaded.id}/used-by`)
-      .then(({ body }) => setUsedBy(body.data))
+    cms.media
+      .usedBy(loaded.id)
+      .then(setUsedBy)
       .catch((error) => setProblem(errorMessage(error)))
   }, [loaded.id])
 
@@ -448,16 +450,20 @@ function MediaEditor({ media: loaded, onClose }: { media: Media; onClose: () => 
   const save = () =>
     act('save', async () => {
       if (!form.current?.validate().isValid) return
-      const { status, body } = await api('PUT', `/media/${media.id}`, values)
-      if (status === 422) {
-        form.current.applyReport(body)
+      try {
+        // The form checked its name
+        const { data, warnings } = await cms.media.update(media.id, values as { name: string })
+        setMedia(data)
+        setShown(valuesOf(data))
+        toast(['Saved', ...messageLines(mediaSchema, warnings)].join('. '))
+      } catch (error) {
+        const report = reportOf(error)
+        if (!report) throw error
+        form.current.applyReport(report)
         // A hook's refusal of the whole file, which no field shows
-        const whole = body.fields?._entry?.messages
+        const whole = report.fields?._entry?.messages
         return whole && setProblem(whole.join(' '))
       }
-      setMedia(body.data)
-      setShown(valuesOf(body.data))
-      toast(['Saved', ...messageLines(mediaSchema, body.warnings)].join('. '))
     })
 
   // It asks before the action starts, so the question's dialog hands focus back to Delete
@@ -470,7 +476,7 @@ function MediaEditor({ media: loaded, onClose }: { media: Media; onClose: () => 
     })
     if (!sure) return
     act('delete', async () => {
-      await api('DELETE', `/media/${media.id}`)
+      await cms.media.delete(media.id)
       toast('Deleted')
       dialog?.close()
     })

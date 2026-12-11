@@ -1,60 +1,75 @@
 # The API
 
-A site's frontend reads its content from the delivery API with an API key. Make one on the admin's API keys page, or with `npx sorlo make:api-key`, then ask for a type's entries:
+Sorlo has one API, under `/v1`, for every client: a site's frontend, the admin, AI clients over [MCP](mcp.md), and the CMS's own assistant. What a request can do depends on the credential it sends, not on which routes it calls:
+
+| Credential                              | Sent as                         | Acts as                | Can                                                                                                                                                                                            |
+| --------------------------------------- | ------------------------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A session, from signing in to the admin | The `sorlo_session` cookie      | The person             | Everything, until roles exist                                                                                                                                                                  |
+| A [personal token](mcp.md#tokens)       | `Authorization: Bearer <token>` | The person who made it | Read content as its maker, drafts included, and with its permissions save drafts and publish. Never unpublish, archive, delete, reorder pages, name versions or manage keys, people and tokens |
+| An [API key](#api-keys)                 | `Authorization: Bearer <key>`   | No one                 | Read live entries and media, and with its permissions drafts, the types and unlimited submissions                                                                                              |
+| Nothing                                 |                                 | No one                 | Sign in, read a form and submit it                                                                                                                                                             |
+
+A route a credential can't use replies 403 with a `{ message }` saying why, and one that needs a credential replies 401 without one. Personal tokens work while [`mcp`](mcp.md) is on.
+
+Who made and changed things is for people: `createdBy` and `updatedBy` on entries, media and forms, and each entry's version history, which names who saved and published it, come to a session or a token, and never to an API key, a preview key included.
 
 ```bash
-curl -H "Authorization: Bearer <key>" http://localhost:4100/v1/entries/blog
+curl -H "Authorization: Bearer <key>" http://localhost:4100/v1/types/blog/entries
 ```
 
-The [SDK](sdk.md) makes the same requests with types pulled from the CMS. The admin has an API of its own, which [the admin API](admin-api.md) describes.
+The [SDK](sdk.md) makes the same requests, typed with types pulled from the CMS. This page covers reading content, and [Editing through the API](admin-api.md) covers the rest of the routes.
 
 ## API keys
 
-The delivery API, `GET /types` and the SDK take a key, sent as `Authorization: Bearer <key>`. Make one on the admin's API keys page, which anyone signed in can use, under `sorlo start` too, or with `sorlo make:api-key`. Every key reads live entries and media, and its permissions, which the admin API calls `scopes`, add to that:
+The API takes a key, sent as `Authorization: Bearer <key>`. Make one on the admin's API keys page, which anyone signed in can use, under `sorlo start` too, or with `sorlo make:api-key`. Every key reads live entries and media, and its permissions, which the API calls `scopes`, add to that:
 
 | Permission | Flag        | What it adds                                                                                                               |
 | ---------- | ----------- | -------------------------------------------------------------------------------------------------------------------------- |
 | `preview`  | `--preview` | Reads drafts with `status=draft`, as [Previews](drafts-and-publishing.md#previews) describes. Other keys get a 403         |
-| `types`    | `--types`   | `GET /types`, which `npx sorlo types pull` reads. Other keys get a 403                                                     |
+| `types`    | `--types`   | `GET /v1/types.ts`, which `npx sorlo types pull` reads. Other keys get a 403                                               |
 | `submit`   | `--submit`  | Posts to forms without the [rate limit](forms.md#submissions), for a site's own server. Other keys are limited like anyone |
 
 Keep a key that can preview or submit on a server, out of a site's pages. Keys made before 30 October 2026 have `types` and `submit`, since every key could do both then.
 
 The admin lists each key's permissions, who made it and when, and when it was last used, which is written at most once a minute. Keys from `make:api-key` say the CLI made them. A key shows once, when it's made, since only its hash is stored, so a lost key means making another. Editing a key changes its name and permissions and keeps the key itself. Revoking one deletes it, and from then on it gets 401s.
 
-## The delivery API
+## Reading content
 
-It's read-only, and serves media and the live copies of published entries, or with a preview key and `status=draft`, drafts (see [Previews](drafts-and-publishing.md#previews)). It needs an [API key](#api-keys), sent as `Authorization: Bearer <key>`.
+The entry routes serve the live copies of published entries, or with `status=draft`, drafts, which a [preview key](drafts-and-publishing.md#previews), a personal token or a session can read. They need a credential, as do media's.
 
-Any site's JavaScript can read `/v1/entries` and `/v1/media`, unless `delivery.origins` lists the sites that can. A browser's preflight needs no key, and gets the methods and headers it may send, `Authorization` among them, and every reply can be read, a 401 or 400 included, so a page can show its message. No cookie is involved, so an allowed site gets nothing a visitor's session could give it. `/types` and media files, at `/media/:id/:name`, send no CORS headers, since images and video show without them.
+Any site's JavaScript can read the API with a key or token, unless `delivery.origins` lists the sites that can, and the form routes allow `forms.origins`. A browser's preflight needs no key, and gets the methods and headers it may send, `Authorization` among them, and every reply can be read, a 401 or 400 included, so a page can show its message. A session's cookie never works from another site, so an allowed site gets nothing a visitor's session could give it. Media files, at `/media/:id/:name`, send no CORS headers, since images and video show without them.
 
-| Route                              | What it does                                                                                                                             |
-| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /v1/entries/:type`            | Lists entries. A singleton is a list of one                                                                                              |
-| `GET /v1/entries/:type/:id`        | Replies an entry by ID                                                                                                                   |
-| `GET /v1/entries/:type/slug/:slug` | Replies a top-level entry by slug                                                                                                        |
-| `GET /v1/entries/:type/uri/*`      | Replies a hierarchical page by `uri`, as in `/v1/entries/docs/uri/install`                                                               |
-| `GET /v1/media`                    | Lists media                                                                                                                              |
-| `GET /v1/media/:id`                | Replies a media file by ID                                                                                                               |
-| `GET /types`                       | Replies the TypeScript types of these entries and of the forms' values, as text, for the SDK. It needs a key with the `types` permission |
+| Route                                    | What it does                                                                                                                                                                                                                                     |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET /v1/types/:type/entries`            | Lists entries. A singleton is a list of one                                                                                                                                                                                                      |
+| `GET /v1/entries/:id`                    | Replies an entry by ID, which with `status=draft` can be archived, as its `archivedAt` says                                                                                                                                                      |
+| `GET /v1/types/:type/entries/:id`        | Replies an entry by ID too, or a 404 when it isn't one of the type's, leaving archived entries out                                                                                                                                               |
+| `GET /v1/types/:type/entries/slug/:slug` | Replies a top-level entry by slug                                                                                                                                                                                                                |
+| `GET /v1/types/:type/entries/uri/*`      | Replies a hierarchical page by `uri`, as in `/v1/types/docs/entries/uri/install`                                                                                                                                                                 |
+| `GET /v1/search?q=`                      | Lists entries of every type, or those in `types`, a comma-separated list, whose text holds `q`, 1 to 200 characters, in any field at any depth, ignoring case, the most recently edited first. It takes `status`, `values`, `page` and `perPage` |
+| `GET /v1/media`                          | Lists media                                                                                                                                                                                                                                      |
+| `GET /v1/media/:id`                      | Replies a media file by ID                                                                                                                                                                                                                       |
+| `GET /v1/types.ts`                       | Replies the TypeScript types of these entries and of the forms' values, as text, for the SDK. It needs a key with the `types` permission                                                                                                         |
 
-The form routes are public, and need no key. `:form` is a form's ID or its name.
+The form routes need no credential. `:form` is a form's ID or its name.
 
-| Route                  | What it does                                                                                                                                                                 |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /v1/forms/:form`  | Replies `{ data: { id, name, label, version, fields, open } }`                                                                                                               |
-| `POST /v1/forms/:form` | Takes a submission, replying 201 with `{ data: { id, version, values, createdAt } }`, 422 with the validation report, or 403 while the form is closed. See [Forms](forms.md) |
+| Route                              | What it does                                                                                                                                                                 |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /v1/forms/:form`              | Replies `{ data: { id, name, label, version, fields, open, embed, createdAt, updatedAt } }`, with `createdBy` and `updatedBy` for a session or a token                       |
+| `POST /v1/forms/:form/submissions` | Takes a submission, replying 201 with `{ data: { id, version, values, createdAt } }`, 422 with the validation report, or 403 while the form is closed. See [Forms](forms.md) |
 
 Lists take these query parameters, with `where` and `order` in JSON:
 
-| Parameter         | What it holds                                                                                                                                                                              |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `where`           | Groups of conditions, where any group matches when all its conditions do: `[[{"field":"values.featured","op":"=","value":true}],[{"field":"values.title","op":"like","value":"release"}]]` |
-| `order`           | Fields and their directions, in order: `{"values.published_at":"desc"}`. Without it, entries come in the order they were made                                                              |
-| `page`, `perPage` | The page from 1, and from 1 to 100 entries a page, 15 if not given                                                                                                                         |
-| `status`          | `published`, the default, or `draft` to read drafts, which needs a preview key and replies 403 for others. Every entry and media route takes it                                            |
-| `with`            | Top-level fields whose links come resolved, a JSON list such as `["author","blocks"]`. Entry routes that reply one entry take it too                                                       |
-| `depth`           | How many levels of links `with` resolves, from 1 to `delivery.maxDepth`. `delivery.depth` if not given                                                                                     |
+| Parameter         | What it holds                                                                                                                                                                                                                                                                                                     |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `where`           | Groups of conditions, where any group matches when all its conditions do: `[[{"field":"values.featured","op":"=","value":true}],[{"field":"values.title","op":"like","value":"release"}]]`                                                                                                                        |
+| `order`           | Fields and their directions, in order: `{"values.published_at":"desc"}`. Without it, entries come in the order they were made                                                                                                                                                                                     |
+| `page`, `perPage` | The page from 1, and from 1 to 100 entries a page, 15 if not given                                                                                                                                                                                                                                                |
+| `status`          | `published`, the default, or `draft` to read drafts, with the editor's fields: `status`, `version`, `publishedVersion` and `archivedAt`, and for a session or a token, `createdBy` and `updatedBy`. `draft` needs a preview key, a token or a session, and replies 403 for other keys. Every entry route takes it |
+| `values`          | `delivered`, the default, with fields such as rich text written out as the site gets them, or `stored`, as they're saved, for editing. `with` needs `delivered`                                                                                                                                                   |
+| `archived`        | `true` lists the archive in place of the entries, with `status=draft`                                                                                                                                                                                                                                             |
+| `with`            | Top-level fields whose links come resolved, a JSON list such as `["author","blocks"]`. Entry routes that reply one entry take it too                                                                                                                                                                              |
+| `depth`           | How many levels of links `with` resolves, from 1 to `delivery.maxDepth`. `delivery.depth` if not given                                                                                                                                                                                                            |
 
 - A field is `values.<name>` for a top-level field of the type, or an entry property: `id`, `slug`, `uri`, `parentId`, `position`, `createdAt` or `updatedAt`.
 - For media, a field is one of their properties: `id`, `name`, `mime`, `size`, `width`, `height`, `alt`, `caption`, `createdAt` or `updatedAt`. `[[{"field":"mime","op":"like","value":"image/"}]]` finds images.
@@ -66,8 +81,8 @@ Lists take these query parameters, with `where` and `order` in JSON:
 
 `with` names relationship, media and rich text fields, or fields that hold them. Naming a group, repeater or flexible field resolves every link inside it, and naming a rich text field delivered as JSON resolves the links in its text and its blocks. One delivered as HTML has its links written out with or without it, as [Rich text fields](content-types.md#rich-text-fields) describes.
 
-- A linked entry comes back as the delivery API returns entries, and a file as `/v1/media` does. A linked entry's own links come resolved too, down to `depth` levels, so at the default of 2 a post's author comes with the author's avatar. Past the depth, links stay IDs, and links that loop repeat until it runs out.
-- What the delivery API doesn't serve, such as an archived entry, is left out: null in a field that holds one item, and missing from a list.
+- A linked entry comes back as the API returns entries, and a file as `/v1/media` does. A linked entry's own links come resolved too, down to `depth` levels, so at the default of 2 a post's author comes with the author's avatar. Past the depth, links stay IDs, and links that loop repeat until it runs out.
+- What the API doesn't serve, such as an archived entry, is left out: null in a field that holds one item, and missing from a list.
 - Each level takes one query for its entries and one for its files, whatever their types. Each level can also multiply the entries a reply holds, which is why `delivery.maxDepth` caps it.
 - One reply holds at most 2,000 linked entries and files, counting each place it shows one, since an entry linked from several places is written out at each. Past that it replies 400, `This reply would hold more than 2,000 linked entries and files. Ask for fewer with perPage, depth or with.`, before loading the level that would pass it. The page's own entries don't count. `delivery.maxLinks` sets the number, and `Infinity` lifts it, which we advise against: anyone with a key can send `with`, and before this limit eight entries that link to each other made a 73 MB reply at depth 5, and ten made 360 MB with 1.9 GB of memory.
 
@@ -79,18 +94,18 @@ export default defineConfig({
 })
 ```
 
-| Setting    | What it holds                                                                                              |
-| ---------- | ---------------------------------------------------------------------------------------------------------- |
-| `depth`    | The levels of links `with` resolves when a request doesn't send `depth`, 2 if not given                    |
-| `maxDepth` | The most levels a request can ask for, 5 if not given                                                      |
-| `maxLinks` | The most linked entries and files one reply can hold, 2,000 if not given. `Infinity` lifts it              |
-| `origins`  | The sites whose JavaScript can read `/v1/entries` and `/v1/media`, through CORS. Any site can if not given |
+| Setting    | What it holds                                                                                            |
+| ---------- | -------------------------------------------------------------------------------------------------------- |
+| `depth`    | The levels of links `with` resolves when a request doesn't send `depth`, 2 if not given                  |
+| `maxDepth` | The most levels a request can ask for, 5 if not given                                                    |
+| `maxLinks` | The most linked entries and files one reply can hold, 2,000 if not given. `Infinity` lifts it            |
+| `origins`  | The sites whose JavaScript can read the API with a key or token, through CORS. Any site can if not given |
 
 ## Replies
 
 Row IDs are UUIDv7s. Records come back in `data`, and lists as `{ data, pagination: { page, perPage, total, lastPage } }`. A failed validation replies 422 with the validation report of [Sorlo Forms](https://github.com/WeAreSorlo/forms), whose `fields` hold each field's messages by its path, and every other error replies `{ message }`, as Laravel does.
 
-An entry keeps its field values in `values`. `uri` is a hierarchical page's path, such as `docs/install/linux`, and `position` its place among its siblings. Both are null for the other structures. `publishedAt` is when it was last published, and the delivery API's `updatedAt` is its live copy's, so saving a draft moves neither.
+An entry keeps its field values in `values`. `uri` is a hierarchical page's path, such as `docs/install/linux`, and `position` its place among its siblings. Both are null for the other structures. `publishedAt` is when it was last published, and the API's `updatedAt` is its live copy's, so saving a draft moves neither.
 
 ```json
 {

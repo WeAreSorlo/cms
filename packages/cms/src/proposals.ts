@@ -1,18 +1,18 @@
 import type { VersionOptions } from '.'
+import type { Cms } from './client'
 import type { ContentMigrationFile } from './content'
-import { flattenValidationReport, inputs, pickValues, validateServerValues } from './core'
+import { flattenValidationReport } from './core'
 import { Database, uuidv7 } from './db'
 import { entrySaver } from './entries'
 import { expandedType } from './fields'
-import { FormRow, FormValues, checkForm, opening, saveForm } from './forms'
-import { type HookUser, Refusal, type SiteHooks, type Warnings, Write, linesOf } from './hooks'
-import { findMedia, saveMediaDetails } from './media'
+import { FormRow, FormValues } from './forms'
+import { linesOf } from './hooks'
 import { EntryRow, toAdminEntry, withStatus } from './query'
 import { formsOf } from './relations'
-import { mediaSchema } from './schemas'
 import { TypeSaver, migrationFor } from './typeEditor'
 import type { ContentType } from './types'
 import type { ValidationReport } from '@sorlo/forms'
+import { type EditedEntry, SorloError, type Warnings } from '@sorlo/sdk'
 import { HTTPException } from 'hono/http-exception'
 import { Insertable, Kysely, Selectable, sql } from 'kysely'
 import { isDeepStrictEqual } from 'node:util'
@@ -69,12 +69,12 @@ const goneMessage = 'Not applied: what it changes has been deleted since it was 
 
 // Whether an entry's current values and parent still hold what a change found, for every field it sets and a page's
 // parent when it moves it, so applying it can't overwrite an edit made since
-export const unchanged = (current: EntryRow, before: EntryChange, after: EntryChange) =>
+export const unchanged = (current: Pick<EntryRow, 'values' | 'parent_id'>, before: EntryChange, after: EntryChange) =>
   Object.keys(after.values).every((name) => isDeepStrictEqual(current.values[name], before.values[name])) &&
   (!Object.hasOwn(after, 'parentId') || current.parent_id === before.parentId)
 
 // What an entry change saves: a new entry as proposed, or the fields it sets on the entry as it is now
-export const changedEntry = (after: EntryChange, current?: EntryRow) =>
+export const changedEntry = (after: EntryChange, current?: Pick<EntryRow, 'values' | 'parent_id'>) =>
   current
     ? {
         values: { ...current.values, ...after.values },
@@ -82,24 +82,25 @@ export const changedEntry = (after: EntryChange, current?: EntryRow) =>
       }
     : { values: after.values, parentId: after.parentId ?? null }
 
-export const sameForm = (form: FormRow, values: FormValues) =>
+export const sameForm = (form: Pick<FormRow, 'name' | 'label' | 'fields'>, values: FormValues) =>
   isDeepStrictEqual({ name: form.name, label: form.label, fields: form.fields }, values)
 
 // A file's name, alt text or caption that a proposal changes, as none when empty
 export type MediaChange = Partial<Record<'name' | 'alt' | 'caption', string | null>>
 
 // Whether a file still holds what a change found, for every detail it sets
-export const sameMedia = (current: Record<string, unknown>, before: MediaChange, after: MediaChange) =>
-  Object.keys(after).every((name) => (current[name] ?? null) === (before[name as keyof MediaChange] ?? null))
+export const sameMedia = (current: MediaChange, before: MediaChange, after: MediaChange) =>
+  (Object.keys(after) as Array<keyof MediaChange>).every((name) => (current[name] ?? null) === (before[name] ?? null))
 
-// How applying lands: as a draft, or published, for which a form opens, and the CMS's address, for the event a change
-// to a file writes
+// How applying lands: as a draft, or published, for which a form opens, through the SDK as the person applying, linked to
+// the chat
 export interface ApplyOptions {
   publish?: boolean
-  origin: string
-  // The person applying, whom the site's hooks get
-  person?: HookUser
+  cms: Cms
 }
+
+// An entry as the SDK reads it, as the proposals' checks read a row
+const rowOf = (entry: EditedEntry) => ({ values: entry.values as Record<string, any>, parent_id: entry.parentId })
 
 // The proposal of the new type an entry proposal was made for, by the type's id it carries
 const typeProposalOf = (rows: Array<ProposalRow>, row: ProposalRow) => {
@@ -136,8 +137,6 @@ export function proposals(
   versions?: VersionOptions,
   // The type editor's saves, where content types can change, as in sorlo dev
   editor?: TypeSaver,
-  // The site's hooks, which applying an entry or a file's details runs
-  hooks?: SiteHooks,
 ) {
   const saver = entrySaver(db, types, migrations, versions)
   const rowsOf = (chat: string) =>
@@ -242,39 +241,48 @@ export function proposals(
   const byId = async (chat: string) =>
     new Map([...(await byCall(chat)).values()].flat().map((proposal) => [proposal.id, proposal]))
 
-  // Marks a proposal decided in the transaction that applied it, unless another request got there first
-  const claim =
-    (id: string, user: string, published: boolean) => async (trx: Kysely<Database>, version: number | null) => {
-      const { numUpdatedRows } = await trx
-        .updateTable('proposals')
-        .set({ status: 'applied', version, published, decided_by: user, decided_at: sql`now()` })
-        .where('id', '=', id)
-        .where('status', '=', 'pending')
-        .executeTakeFirst()
-      if (!numUpdatedRows) throw new HTTPException(409, { message: 'It was already applied or skipped.' })
-    }
+  // Claims a pending proposal as applied before applying it, so two requests never both apply it, unless another
+  // request got there first. release gives it back when it doesn't apply, and settle records what it saved.
+  const claim = async (id: string, user: string) => {
+    const { numUpdatedRows } = await db
+      .updateTable('proposals')
+      .set({ status: 'applied', decided_by: user, decided_at: sql`now()` })
+      .where('id', '=', id)
+      .where('status', '=', 'pending')
+      .executeTakeFirst()
+    return numUpdatedRows > 0
+  }
+  const release = (id: string) =>
+    db
+      .updateTable('proposals')
+      .set({ status: 'pending', decided_by: null, decided_at: null })
+      .where('id', '=', id)
+      .where('status', '=', 'applied')
+      .execute()
+  const settle = (id: string, version: number | null, published: boolean) =>
+    db.updateTable('proposals').set({ version, published }).where('id', '=', id).execute()
 
-  // Opens the forms a page names that Apply made in the chat and that have never been open, in the transaction that
-  // makes the page live, since a live page with a closed form refuses sign-ups
-  const openMade = async (trx: Kysely<Database>, chat: string, named: Array<string>) => {
+  // Opens the forms a page names that Apply made in the chat and that have never been open, once the page is live, since
+  // a live page with a closed form refuses sign-ups
+  const openMade = async (cms: Cms, chat: string, named: Array<string>) => {
     if (!named.length) return
-    const made = trx
+    const made = db
       .selectFrom('proposals')
       .select('target_id')
       .where('chat_id', '=', chat)
       .where('kind', '=', 'form')
       .where('is_new', '=', true)
       .where('status', '=', 'applied')
-    const opened = await trx
-      .updateTable('forms')
-      .set(opening)
+    const closed = await db
+      .selectFrom('forms')
+      .select('id')
       .where('id', 'in', named)
       .where(sql<string>`id::text`, 'in', made)
       .where('first_opened_at', 'is', null)
-      .returning('id')
       .execute()
-    if (!opened.length) return
-    await trx
+    for (const { id } of closed) await cms.forms.open(id)
+    if (!closed.length) return
+    await db
       .updateTable('proposals')
       .set({ published: true })
       .where('chat_id', '=', chat)
@@ -282,7 +290,7 @@ export function proposals(
       .where(
         'target_id',
         'in',
-        opened.map((form) => form.id),
+        closed.map((form) => form.id),
       )
       .execute()
   }
@@ -295,10 +303,15 @@ export function proposals(
       .where('status', '=', 'pending')
       .execute()
 
-  // Saves an entry proposal's draft as the person, through the editor's own save, linked to the chat, and with publish
-  // makes it live with every check a publish runs, as the editor's Publish does. A type without drafts publishes every
-  // save. Going live opens the forms the page shows that Apply made closed.
-  const applyEntry = async (row: ProposalRow, user: string, publish: boolean, write: Write) => {
+  // What applying did: the version it saved, whether it published, and the warnings the site's hooks added, or the
+  // report of the checks it failed
+  type Done = { version: number | null; published: boolean; warnings?: Warnings } | { report: ValidationReport }
+
+  // Saves an entry proposal's draft as the person, through the SDK, linked to the chat, and with publish makes it live
+  // with every check a publish runs, as the editor's Publish does. A type without drafts publishes every save. What it
+  // changes must still be as it was proposed, and it saves as of the version read, so nothing lands between. Going live
+  // opens the forms the page shows that Apply made closed.
+  const applyEntry = async (row: ProposalRow, publish: boolean, cms: Cms): Promise<Done> => {
     const type = types.get(row.type!)
     if (!type) throw new HTTPException(409, { message: 'Its content type has been removed.' })
     // An entry proposed with a new type goes only into that type, never another that took its name since
@@ -309,74 +322,63 @@ export function proposals(
     if ((applied.at(-1) ?? null) !== row.migration) throw new Stale()
     const after = row.after as EntryChange
     const live = publish || type.drafts === false
-    let values: Record<string, any> = {}
-    const saved = await saver.saveEntry(
-      type,
-      user,
-      applied,
-      live,
-      (current) => {
-        if (current && !unchanged(current, row.before as EntryChange, after)) throw new Stale()
-        const changed = changedEntry(after, current)
-        values = changed.values
-        return changed
-      },
-      row.is_new ? undefined : row.target_id,
-      {
-        via: { chat: row.chat_id },
-        write,
-        newId: row.is_new ? row.target_id : undefined,
-        during: async (trx, version) => {
-          await claim(row.id, user, live)(trx, version)
-          if (live) await openMade(trx, row.chat_id, formsOf(type, values))
-        },
-      },
-    )
-    return saved.report
+    const current = row.is_new ? undefined : await cms.entry(row.target_id).get({ drafts: true, stored: true })
+    if (current && !unchanged(rowOf(current), row.before as EntryChange, after)) throw new Stale()
+    const { values, parentId } = changedEntry(after, current && rowOf(current))
+    const { data, warnings } = current
+      ? await cms
+          .entry(current.id)
+          .save({ values, parentId, publish: live, version: current.version })
+          .catch((error) => {
+            // Saved since it was read
+            if (error instanceof SorloError && error.status === 409 && !current.archivedAt) throw new Stale()
+            throw error
+          })
+      : await cms
+          .entries(type.name)
+          .create({ id: row.target_id, values, parentId, publish: live })
+          .catch((error) => {
+            // Two requests made the same new entry at once, and the first won
+            if (error instanceof SorloError && error.status === 409) {
+              throw new HTTPException(409, { message: 'It was already applied.' })
+            }
+            throw error
+          })
+    if (live) await openMade(cms, row.chat_id, formsOf(type, data.values))
+    return { version: data.version, published: live, warnings }
   }
 
   // Makes or changes a form as the person: closed, as every form through AI is until a person opens it, or open with
   // publish, which is the person opening it
-  const applyForm = async (row: ProposalRow, user: string, publish: boolean) => {
-    const checked = await checkForm(db, row.after, row.is_new ? undefined : { id: row.target_id })
-    if (checked.report) return checked.report
-    const saved = await saveForm(db, user, checked.form, row.is_new ? undefined : row.target_id, {
-      id: row.is_new ? row.target_id : undefined,
-      open: publish || (row.is_new ? false : undefined),
-      guard: (current) => {
-        if (current.open) {
-          throw new HTTPException(409, { message: "It's taking submissions now, so only a person can change it." })
-        }
-        if (!sameForm(current, row.before as FormValues)) throw new Stale()
-      },
-      during: (trx, form) => claim(row.id, user, publish)(trx, form.version),
-    })
-    return saved.report
+  const applyForm = async (row: ProposalRow, publish: boolean, cms: Cms): Promise<Done> => {
+    const after = row.after as FormValues
+    if (row.is_new) {
+      const made = await cms.forms.create({ ...after, id: row.target_id, open: publish })
+      return { version: made.version, published: publish }
+    }
+    const current = await cms.form(row.target_id).get()
+    if (current.open) {
+      throw new HTTPException(409, { message: "It's taking submissions now, so only a person can change it." })
+    }
+    if (!sameForm(current, row.before as FormValues)) throw new Stale()
+    const saved = await cms.forms.update(current.id, after)
+    if (publish) await cms.forms.open(current.id)
+    return { version: saved.version, published: publish }
   }
 
-  // Changes a file's details as the person, through the media library's own save. Files have no drafts, so it shows on
-  // the site at once.
-  const applyMedia = async (row: ProposalRow, user: string, origin: string, write: Write) => {
+  // Changes a file's details as the person, through the SDK. Files have no drafts, so it shows on the site at once.
+  const applyMedia = async (row: ProposalRow, cms: Cms): Promise<Done> => {
     const after = row.after as MediaChange
-    const file = await findMedia(db, row.target_id)
-    const values = pickValues(mediaSchema, { name: file.name, alt: file.alt, caption: file.caption, ...after }, inputs)
-    const report = await validateServerValues(mediaSchema, values, inputs)
-    if (!report.isValid) return report
-    // The name as it's checked, only when it changes, since the file may have been renamed meanwhile
-    const changes = { ...after, ...(Object.hasOwn(after, 'name') && { name: values.name }) }
-    await saveMediaDetails(db, row.target_id, changes, origin, {
-      guard: (current) => {
-        if (!sameMedia(current, row.before as MediaChange, after)) throw new Stale()
-      },
-      during: (trx) => claim(row.id, user, true)(trx, null),
-      write,
-    })
+    const current = await cms.media.get(row.target_id)
+    if (!sameMedia(current, row.before as MediaChange, after)) throw new Stale()
+    const { warnings } = await cms.media.update(current.id, after as { name?: string })
+    return { version: null, published: true, warnings }
   }
 
   // Writes a type's file as the person, through the type editor's own save, in its turn, then the content migration for
   // the change, which a developer runs, never Apply. Types have no drafts, so applying publishes nothing. What it
   // changes must still be as it was proposed, on disk too, since someone may have edited its file by hand since.
-  const applyType = async (row: ProposalRow, user: string) => {
+  const applyType = async (row: ProposalRow): Promise<Done> => {
     if (!editor) {
       throw new HTTPException(403, { message: 'Content types can only be changed in development, with sorlo dev.' })
     }
@@ -389,20 +391,18 @@ export function proposals(
       if (!row.is_new && !isDeepStrictEqual(await editor.fileOf(current!.name), row.before)) throw new Stale()
 
       const { type, report } = await editor.check(after, current, after.id)
-      if (report) return report
-      // Claimed once the file and its migration are written, and when the claim fails, they go back as they were
+      if (report) return { report }
       await editor.commit(
         (changes) => editor.writeType(type, current, changes),
         (migration) =>
-          db.transaction().execute(async (trx) => {
-            await claim(row.id, user, false)(trx, null)
-            await trx
-              .updateTable('proposals')
-              .set({ wrote: migration.file ? { file: migration.file, notes: migration.notes } : null })
-              .where('id', '=', row.id)
-              .execute()
-          }),
+          db
+            .updateTable('proposals')
+            .set({ wrote: migration.file ? { file: migration.file, notes: migration.notes } : null })
+            .where('id', '=', row.id)
+            .execute()
+            .then(() => {}),
       )
+      return { version: null, published: false }
     })
   }
 
@@ -420,40 +420,43 @@ export function proposals(
   const tryApply = async (
     row: ProposalRow,
     user: string,
-    { publish = false, origin, person }: ApplyOptions,
+    { publish = false, cms }: ApplyOptions,
   ): Promise<Partial<Omit<Result, 'id'>>> => {
-    const write = new Write(hooks, { user: person ?? null, source: 'assistant', origin })
     const refused = (report: ValidationReport) => ({
       status: 422,
       message: `Not applied, since it doesn't pass its checks now:\n${linesOf(report).join('\n')}`,
       report,
     })
+    if (!(await claim(row.id, user))) return { status: 409, message: 'It was already applied or skipped.' }
     try {
-      const report =
+      const done =
         row.kind === 'form'
-          ? await applyForm(row, user, publish)
+          ? await applyForm(row, publish, cms)
           : row.kind === 'media'
-            ? await applyMedia(row, user, origin, write)
+            ? await applyMedia(row, cms)
             : row.kind === 'type'
-              ? await applyType(row, user)
-              : await applyEntry(row, user, publish, write)
-      return report ? refused(report) : write.reply
+              ? await applyType(row)
+              : await applyEntry(row, publish, cms)
+      if ('report' in done) {
+        await release(row.id)
+        return refused(done.report)
+      }
+      await settle(row.id, done.version, done.published)
+      return done.warnings ? { warnings: done.warnings } : {}
     } catch (error) {
-      if (error instanceof Refusal) return refused(error.report)
+      await release(row.id)
       if (error instanceof Stale) {
         await markStale(row.id, user)
         return { status: 409, message: staleMessage }
       }
-      // Two requests made the same new entry or form at once, and the first won
-      const constraint = (error as { constraint?: string }).constraint
-      if (constraint === 'entries_pkey' || constraint === 'forms_pkey')
-        return { status: 409, message: 'It was already applied.' }
-      if (!(error instanceof HTTPException)) throw error
-      if (error.status === 404) {
+      if (error instanceof SorloError && error.report) return refused(error.report as ValidationReport)
+      const status = error instanceof HTTPException || error instanceof SorloError ? error.status : undefined
+      if (!status || status >= 500) throw error
+      if (status === 404) {
         await markStale(row.id, user)
         return { status: 409, message: goneMessage }
       }
-      return { status: error.status, message: error.message }
+      return { status, message: (error as Error).message }
     }
   }
 

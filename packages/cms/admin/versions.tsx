@@ -4,11 +4,12 @@ import {
   ContentType,
   Entry,
   SectionContext,
-  api,
+  cms,
   date,
   errorMessage,
   formatValue,
   personOf,
+  reportOf,
   shortDate,
   titleOf,
   usePageView,
@@ -184,10 +185,10 @@ export function VersionPage({ id, number, types }: { id: string; number: number;
   const toast = useToast()
 
   useEffect(() => {
-    Promise.all([api('GET', `/entries/${id}`), api('GET', `/entries/${id}/versions`)])
+    Promise.all([cms.entry(id).get({ drafts: true, stored: true }), cms.entry(id).versions.list()])
       .then(([found, listed]) => {
-        setEntry(found.body.data)
-        setVersions(listed.body.data)
+        setEntry(found)
+        setVersions(listed)
       })
       .catch((error) => setError(errorMessage(error)))
   }, [id])
@@ -215,8 +216,10 @@ export function VersionPage({ id, number, types }: { id: string; number: number;
     if (!version) return
     for (const wanting of wanted as Array<number>) {
       requested.current.add(wanting)
-      api('GET', `/entries/${id}/versions/${wanting}`)
-        .then(({ body }) => setValues((all) => ({ ...all, [wanting]: body.data })))
+      cms
+        .entry(id)
+        .versions.get(wanting)
+        .then((found) => setValues((all) => ({ ...all, [wanting]: found })))
         .catch((error) => setError(errorMessage(error)))
     }
   }, [version, wanted.join()])
@@ -321,13 +324,16 @@ export function VersionPage({ id, number, types }: { id: string; number: number;
     act('name', async () => {
       const showInvalid = () => focusInvalid(nameArea.current).then(setProblem)
       if (!nameForm.current!.validate().isValid) return showInvalid()
-      const { status, body } = await api('PUT', `/entries/${entry.id}/versions/${number}`, { name: name.name ?? '' })
-      if (status === 422) {
-        nameForm.current!.applyReport(body)
+      try {
+        const named = await cms.entry(entry.id).versions.name(number, name.name ?? '')
+        setVersions((all) => all?.map((other) => (other.number === number ? named : other)))
+        toast(named.name ? `Named version ${number}` : `Removed the name of version ${number}`)
+      } catch (error) {
+        const report = reportOf(error)
+        if (!report) throw error
+        nameForm.current!.applyReport(report)
         return showInvalid()
       }
-      setVersions((all) => all?.map((other) => (other.number === number ? body.data : other)))
-      toast(body.data.name ? `Named version ${number}` : `Removed the name of version ${number}`)
     })
 
   // It asks before the action starts, so the dialog hands focus back to Delete
@@ -340,7 +346,7 @@ export function VersionPage({ id, number, types }: { id: string; number: number;
     })
     if (!sure) return
     act('delete', async () => {
-      await api('DELETE', `/entries/${entry.id}/versions/${number}`)
+      await cms.entry(entry.id).versions.delete(number)
       toast(`Deleted version ${number}`)
       location.hash = editor
     })

@@ -1,4 +1,5 @@
 import type { Plugin } from '.'
+import type { Cms } from './client'
 import type { Database } from './db'
 import type { AdminSubmission } from './forms'
 import type { AdminMedia } from './media'
@@ -34,8 +35,13 @@ export interface HookArgs<Item> {
   // The person making the change, or null for a public form post, sorlo import or sorlo migrate
   user: HookUser | null
   source: HookSource
-  // The server's own content API, acting as the person making the change
-  sorlo: Sorlo
+  // The CMS's API through the SDK, in this process, acting as the person making the change, which with no person
+  // behind it only reads. Its writes take the path every client's do, checks and hooks included, sharing this
+  // context, and a before hook's go through its write's transaction, so they go with it.
+  sorlo: Cms
+  // The same, acting as no one with the permissions of the site's own code, for writes the site makes on its own say,
+  // such as with no person behind a write
+  system: Cms
   // One object the hooks of a write and the writes they make through sorlo share, so a hook can tell its own apart
   context: Record<string, any>
   // Adds a warning, by dotted path such as pets.0.name, or _entry for the whole record, which comes back beside a
@@ -86,57 +92,6 @@ export interface Warnings {
   fields: Record<string, { messages: Array<string>; children?: WarningChildren }>
 }
 type WarningChildren = Warnings | Array<WarningChildren>
-
-export interface Written<Item> {
-  data: Item
-  warnings?: Warnings
-}
-
-export interface WriteOptions {
-  // Writes without the person's permissions. With no person behind a write, as for a public form post, an import or a
-  // migration, sorlo can only read without it.
-  skipPermissions?: boolean
-}
-
-// What the admin's entry lists take: groups joined by OR, each a list of conditions that must all match
-export interface EntryListQuery {
-  where?: Array<Array<{ field: string; op: string; value?: unknown }>>
-  order?: Record<string, 'asc' | 'desc'>
-  page?: number
-  perPage?: number
-  archived?: boolean
-}
-
-export interface EntryChange {
-  // Top-level fields to change, merged as bulk editing merges them
-  values?: Values
-  // A page's new parent, or null for the top
-  parentId?: string | null
-  publish?: boolean
-}
-
-// The server's own content API, as hooks get it. Its writes take the path the admin's do, checks and hooks included,
-// with the context of the write that called it. A refused write throws a ValidationError with its report.
-export interface Sorlo {
-  entries: {
-    get(id: string): Promise<AdminEntry | null>
-    list(type: string, query?: EntryListQuery): Promise<{ data: Array<AdminEntry>; pagination: unknown }>
-    create(type: string, change: EntryChange, options?: WriteOptions): Promise<Written<AdminEntry>>
-    update(id: string, change: EntryChange, options?: WriteOptions): Promise<Written<AdminEntry>>
-    publish(id: string, options?: WriteOptions): Promise<Written<AdminEntry>>
-    unpublish(id: string, options?: WriteOptions): Promise<Written<AdminEntry>>
-    archive(id: string, options?: WriteOptions): Promise<Written<AdminEntry>>
-    restore(id: string, options?: WriteOptions): Promise<Written<AdminEntry>>
-  }
-  media: {
-    get(id: string): Promise<AdminMedia | null>
-    update(
-      id: string,
-      values: { name?: string; alt?: string | null; caption?: string | null },
-      options?: WriteOptions,
-    ): Promise<Written<AdminMedia>>
-  }
-}
 
 const isObject = (value: unknown): value is Values =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -210,7 +165,7 @@ const brand = Symbol.for('sorlo.ValidationError')
 
 // What a before hook throws to refuse a write, with messages by dotted path, such as { 'pets.0.name': '…' } or
 // { _entry: '…' } for the whole record, which merge into core's report, so the write replies 422 as any failed check
-// does. What sorlo throws for a refused write, with that write's report.
+// does
 export class ValidationError extends Error {
   readonly messages: Record<string, Array<string>>
   readonly report: ValidationReport
@@ -233,15 +188,6 @@ export class Refusal extends HTTPException {
   constructor(readonly report: ValidationReport) {
     super(422, { message: linesOf(report).join('\n') })
   }
-}
-
-// Refusals that sorlo passes on from a write a hook made, which refuse that write, never the one whose hook made it
-const passedOn = new WeakSet<object>()
-export function refusalOf(report: ValidationReport) {
-  const error = new ValidationError(messagesOf(report))
-  Object.defineProperty(error, 'report', { value: report })
-  passedOn.add(error)
-  return error
 }
 
 type Kind = 'content' | 'media' | 'forms'
@@ -277,8 +223,8 @@ export interface SiteHooks {
   chain(kind: Kind, key: string | undefined, name: HookName): Array<{ label: string; run: (args: any) => any }>
   // Whether any type or form has the hook, so a write reads records for its hooks only when one would get them
   has(kind: Kind, name: HookName): boolean
-  // The sorlo API for a write's hooks, which the app gives once it's put together
-  sorlo?: (run: Run) => Sorlo
+  // The SDK clients a write's hooks get, which the app gives once it's put together
+  clients?: (run: Run) => Pick<HookArgs<unknown>, 'sorlo' | 'system'>
 }
 
 // The site's hooks from sorlo.config.ts and its plugins, checked as the servers start: each a function under one of the
@@ -383,7 +329,7 @@ export class Write {
       user: this.run.user,
       source: this.run.source,
       context: this.context,
-      sorlo: this.hooks!.sorlo!({ ...this.run, ...inside, context: this.context }),
+      ...this.hooks!.clients!({ ...this.run, ...inside, context: this.context }),
       warn: (path: string, message: string) => void this.warned.push([String(path), String(message)]),
     }
   }
@@ -419,7 +365,8 @@ export class Write {
         try {
           returned = await run(this.args({ ...base, values }, trx))
         } catch (error) {
-          if (isValidationError(error) && !passedOn.has(error)) return { refused: error.messages }
+          // A write the hook made that was refused throws the SDK's error, which fails this write, as any error does
+          if (isValidationError(error)) return { refused: error.messages }
           console.error(`${label} failed:`, error)
           throw new HTTPException(500, { message: `${label} failed. The server's log says why.` })
         }

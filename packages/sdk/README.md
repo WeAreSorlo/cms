@@ -1,6 +1,6 @@
 # @sorlo/sdk
 
-A typed client for the delivery API of a [Sorlo](https://github.com/WeAreSorlo/cms) CMS, for a site's frontend. Types pulled from the CMS check every query and type every result, and it never imports server code, so it runs anywhere `fetch` does.
+A typed client for the whole API of a [Sorlo](https://github.com/WeAreSorlo/cms) CMS: reading content for a site's frontend, and changing it with a personal token. Types pulled from the CMS check every query and type every result, and it never imports server code, so it runs anywhere `fetch` does.
 
 ## Installing
 
@@ -37,7 +37,7 @@ await forms.form('contact_us').submit({ name: 'Ada', email: 'ada@example.com' })
 ## Docs
 
 - [The SDK](https://github.com/WeAreSorlo/cms/blob/main/docs/sdk.md): queries, links, previews, forms and types
-- [The delivery API](https://github.com/WeAreSorlo/cms/blob/main/docs/api.md), which it calls
+- [The API](https://github.com/WeAreSorlo/cms/blob/main/docs/api.md), which it calls
 
 ## License
 

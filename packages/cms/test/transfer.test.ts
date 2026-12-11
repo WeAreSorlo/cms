@@ -41,7 +41,7 @@ afterAll(async () => {
 const send = async (method: string, path: string, body?: unknown) => {
   const headers: Record<string, string> = { cookie, origin: 'http://localhost' }
   if (body !== undefined) headers['content-type'] = 'application/json'
-  const response = await app.request(`/api${path}`, { method, headers, body: JSON.stringify(body) })
+  const response = await app.request(`/v1${path}`, { method, headers, body: JSON.stringify(body) })
   const reply = response.status === 204 ? null : await response.json()
   expect(response.ok, JSON.stringify(reply)).toBe(true)
   return reply?.data
@@ -57,7 +57,7 @@ const upload = async () => {
     .toBuffer()
   const body = new FormData()
   body.append('file', new File([png as BlobPart], 'Team photo.png'))
-  const response = await app.request('/api/media', {
+  const response = await app.request('/v1/media', {
     method: 'POST',
     headers: { cookie, origin: 'http://localhost' },
     body,

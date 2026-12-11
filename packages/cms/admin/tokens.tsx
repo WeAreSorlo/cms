@@ -1,23 +1,12 @@
 import { tokenSchema, tokenScopes, tokenScopesField } from '../src/schemas'
-import { api, errorMessage, shortDate } from './api'
+import { cms, errorMessage, reportOf, shortDate } from './api'
 import { NewToken } from './keys'
 import { Badge, EmptyState, Loading, Notice, PageHeader, Panel, focusInvalid, useConfirm, useToast } from './ui'
 import { AccountTabs } from './users'
 import Form, { FormHandle } from '@sorlo/forms'
+import type { PersonalToken as Token } from '@sorlo/sdk'
 import { CircleAlert, Copy, Plug, Plus, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-
-// A personal token as the admin API returns it. Only the reply that makes it holds the token, since only its hash is
-// kept.
-interface Token {
-  id: string
-  name: string
-  // drafts lets it save drafts, and publish, which comes with drafts, lets it publish too. Without either it only reads.
-  scopes: Array<string>
-  createdAt: string
-  lastUsedAt: string | null
-  token?: string
-}
 
 const lastUsed = (token: Token) => (token.lastUsedAt ? shortDate(token.lastUsedAt) : 'Never')
 
@@ -64,8 +53,9 @@ export function TokenList({ publish }: { publish: boolean }) {
   const [error, setError] = useState('')
 
   useEffect(() => {
-    api('GET', '/tokens')
-      .then(({ body }) => setTokens(body.data))
+    cms.tokens
+      .list()
+      .then(setTokens)
       .catch((error) => setError(errorMessage(error)))
   }, [])
 
@@ -154,15 +144,14 @@ export function TokenForm({ publish }: { publish: boolean }) {
     if (!form.current?.validate().isValid) return showInvalid()
     setBusy(true)
     try {
-      const { status, body } = await api('POST', '/tokens', values)
-      if (status === 422) {
-        form.current.applyReport(body)
-        return showInvalid()
-      }
-      made = body.data
-      location.hash = `#/account/tokens/${body.data.id}`
+      // The form checked its name
+      made = await cms.tokens.create(values as { name: string })
+      location.hash = `#/account/tokens/${made.id}`
     } catch (error) {
-      setProblem(errorMessage(error))
+      const report = reportOf(error)
+      if (!report) return setProblem(errorMessage(error))
+      form.current?.applyReport(report)
+      return showInvalid()
     } finally {
       setBusy(false)
     }
@@ -223,11 +212,12 @@ export function TokenPage({ id, publish }: { id: string; publish: boolean }) {
     [publish],
   )
 
-  // The admin API lists tokens, rather than replying one
+  // The API lists tokens, rather than replying one
   useEffect(() => {
-    api('GET', '/tokens')
-      .then(({ body }) => {
-        const found: Token | undefined = body.data.find((token: Token) => token.id === id)
+    cms.tokens
+      .list()
+      .then((tokens) => {
+        const found = tokens.find((token) => token.id === id)
         if (found) show(found)
         else setError("This token doesn't exist, or it was revoked.")
       })
@@ -252,13 +242,15 @@ export function TokenPage({ id, publish }: { id: string; publish: boolean }) {
   const save = () =>
     act('save', async () => {
       if (!token || !form.current) return
-      const { status, body } = await api('PUT', `/tokens/${token.id}`, { scopes: values.scopes ?? [] })
-      if (status === 422) {
-        form.current.applyReport(body)
+      try {
+        show(await cms.tokens.update(token.id, { scopes: values.scopes ?? [] }))
+        toast('Saved')
+      } catch (error) {
+        const report = reportOf(error)
+        if (!report) throw error
+        form.current.applyReport(report)
         return focusInvalid(area.current).then(setProblem)
       }
-      show(body.data)
-      toast('Saved')
     })
 
   // It asks before the action starts, so the question's dialog hands focus back to Revoke
@@ -272,7 +264,7 @@ export function TokenPage({ id, publish }: { id: string; publish: boolean }) {
     })
     if (!sure) return
     act('revoke', async () => {
-      await api('DELETE', `/tokens/${token.id}`)
+      await cms.tokens.delete(token.id)
       toast(`Revoked ${token.name}`)
       location.hash = '#/account/tokens'
     })

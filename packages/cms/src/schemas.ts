@@ -1,6 +1,6 @@
 import type { FieldSchema } from '@sorlo/forms'
 
-// Rendered by the admin's sign-in page and checked by POST /api/session
+// Rendered by the admin's sign-in page and checked by POST /v1/session
 export const signInSchema: Array<FieldSchema> = [
   { name: 'email', label: 'Email', type: 'email', required: true },
   { name: 'password', label: 'Password', type: 'password', required: true },
@@ -13,7 +13,7 @@ export const userSchema: Array<FieldSchema> = [
   { name: 'password', label: 'Password', type: 'password', required: true, options: { minLength: 8 } },
 ]
 
-// The first account, made in the admin while nobody has one, and checked by POST /api/session/setup, with the code the
+// The first account, made in the admin while nobody has one, and checked by POST /v1/session/setup, with the code the
 // server printed. The admin leaves the code out of the form when its link brought one.
 export const setupSchema: Array<FieldSchema> = [
   ...userSchema,
@@ -26,19 +26,19 @@ export const setupSchema: Array<FieldSchema> = [
   },
 ]
 
-// The address to invite, on the admin's Users page and checked by POST /api/invites. Forgot your password? asks for an
-// address the same way, checked by POST /api/session/forgot.
+// The address to invite, on the admin's Users page and checked by POST /v1/invites. Forgot your password? asks for an
+// address the same way, checked by POST /v1/session/forgot.
 export const inviteSchema: Array<FieldSchema> = [{ name: 'email', label: 'Email', type: 'email', required: true }]
 
-// What someone invited chooses for themselves, on the invite's page and checked by POST /api/session/invite
+// What someone invited chooses for themselves, on the invite's page and checked by POST /v1/session/invite
 export const joinSchema: Array<FieldSchema> = userSchema.filter((field) => field.name !== 'email')
 
-// A new password, on a reset link's page and checked by POST /api/session/reset, and asked for by sorlo user:password
+// A new password, on a reset link's page and checked by POST /v1/session/reset, and asked for by sorlo user:password
 export const resetSchema: Array<FieldSchema> = [
   { name: 'password', label: 'New password', type: 'password', required: true, options: { minLength: 8 } },
 ]
 
-// Your own name, email and password, on the admin's account page and checked by PUT /api/account, built with the email
+// Your own name, email and password, on the admin's account page and checked by PUT /v1/account, built with the email
 // you have, since your current password shows, and is needed, once the email differs from it or a new password is given
 export const accountSchema = (email: string): Array<FieldSchema> => [
   { name: 'name', label: 'Name', type: 'text', required: true },
@@ -66,7 +66,7 @@ export const accountSchema = (email: string): Array<FieldSchema> => [
 // What a key can do besides reading live content and media, each a flag of sorlo make:api-key
 export const apiKeyScopes = [
   { value: 'preview', label: 'Preview: read drafts, with status=draft' },
-  { value: 'types', label: 'Types: pull TypeScript types for the SDK, from GET /types' },
+  { value: 'types', label: 'Types: pull TypeScript types for the SDK, from GET /v1/types.ts' },
   { value: 'submit', label: 'Submit: post to forms without the rate limit' },
 ]
 
@@ -120,7 +120,7 @@ export const tokenSchema = (publish: boolean): Array<FieldSchema> => [
   tokenScopesField(publish),
 ]
 
-// A chat's name, edited on the admin's Chat page and checked by PUT /api/chats/:id
+// A chat's name, edited on the admin's Chat page and checked by PUT /v1/chats/:id
 export const chatTitleSchema: Array<FieldSchema> = [
   { name: 'title', label: 'Name', type: 'text', required: true, options: { maxLength: 100 } },
 ]
@@ -145,14 +145,14 @@ export const chatMessageSchema: Array<FieldSchema> = [
 // The most files one message to the assistant attaches, as many as view_media shows at once
 export const maxAttached = 10
 
-// What POST /api/chats/:id/messages checks: the message, and the media files attached to it, which the admin uploads
+// What POST /v1/chats/:id/messages checks: the message, and the media files attached to it, which the admin uploads
 // first, checked as a media field checks its files
 export const chatSendSchema: Array<FieldSchema> = [
   ...chatMessageSchema,
   { name: 'files', label: 'Files', type: 'media', options: { maximum: maxAttached } },
 ]
 
-// A media file's details, edited in the admin's media library and checked by PUT /api/media/:id
+// A media file's details, edited in the admin's media library and checked by PUT /v1/media/:id
 export const mediaSchema: Array<FieldSchema> = [
   { name: 'name', label: 'Name', type: 'text', required: true, options: { maxLength: 200 } },
   {
@@ -171,7 +171,7 @@ export const mediaSchema: Array<FieldSchema> = [
   },
 ]
 
-// A version's name, given on its page in the admin and checked by PUT /api/entries/:id/versions/:number. Empty clears
+// A version's name, given on its page in the admin and checked by PUT /v1/entries/:id/versions/:number. Empty clears
 // it.
 export const versionSchema: Array<FieldSchema> = [
   {

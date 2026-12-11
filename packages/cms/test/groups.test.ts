@@ -2,8 +2,8 @@ import { createApp } from '../src/app'
 import { checkEntries } from '../src/content'
 import { flattenValidationReport } from '../src/core'
 import { uuidv7 } from '../src/db'
-import { createApiKey } from '../src/delivery'
 import { collapseUses } from '../src/fields'
+import { createApiKey } from '../src/keys'
 import { rebuildRelations } from '../src/relations'
 import { ContentType, SharedGroup, checkGroup, checkType, loadSchema } from '../src/types'
 import { db } from './database'
@@ -303,7 +303,7 @@ afterAll(() => db.destroy())
 
 const send = async (method: string, path: string, body?: unknown) => {
   const headers = { cookie, origin: 'http://localhost', 'content-type': 'application/json' }
-  const response = await app.request(`/api${path}`, { method, headers, body: JSON.stringify(body) })
+  const response = await app.request(`/v1${path}`, { method, headers, body: JSON.stringify(body) })
   return { status: response.status, body: await response.json() }
 }
 
@@ -377,7 +377,7 @@ test('saving checks and picks values through every use, and records their links 
   ])
 
   // with() names a use like any field that holds links, and resolves the links inside it
-  const response = await app.request(`/v1/entries/pages?with=${encodeURIComponent('["seo"]')}`, {
+  const response = await app.request(`/v1/types/pages/entries?with=${encodeURIComponent('["seo"]')}`, {
     headers: { authorization: `Bearer ${key}` },
   })
   const [delivered] = (await response.json()).data

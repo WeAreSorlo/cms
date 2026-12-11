@@ -1,12 +1,12 @@
 import type { Storage, VersionOptions } from '.'
+import { type ApiEnv, origin } from './access'
 import { AiMessage, AiPart, AiProvider, isAiError } from './ai'
+import { inProcess } from './client'
 import type { ContentMigrationFile } from './content'
 import { inputs, pickValues, validateServerValues } from './core'
 import { Database, isUuid, uuidv7 } from './db'
-import type { AdminEnv } from './entries'
 import { idsOf } from './fields'
-import type { SiteHooks } from './hooks'
-import { imageOf, origin, toAdminMedia } from './media'
+import { imageOf, toAdminMedia } from './media'
 import { Proposal, proposals } from './proposals'
 import { StatusRow, listEntries, parseQuery, withStatus } from './query'
 import { serverInputs } from './relations'
@@ -37,7 +37,7 @@ type NewMessage = Omit<Insertable<Database['chat_messages']>, 'chat_id' | 'posit
   content: Array<AiPart>
 }
 
-// A file attached to one of the person's messages, as GET /api/media gives it
+// A file attached to one of the person's messages, as GET /v1/media gives it
 export type ChatFile = ReturnType<typeof toAdminMedia>
 
 // A chat's messages as the admin shows them: each of the person's messages, with any files they attached, each null
@@ -343,20 +343,20 @@ export function chatRoutes(
   types: Map<string, ContentType>,
   migrations: () => Promise<Record<string, ContentMigrationFile>>,
   provider: AiProvider,
-  versions?: VersionOptions,
-  storage?: Storage,
+  versions: VersionOptions | undefined,
+  storage: Storage | undefined,
   // The type editor's saves, as in sorlo dev, with which the assistant also proposes content types
-  editor?: TypeSaver,
-  // The site's hooks, which applying proposals runs
-  hooks?: SiteHooks,
+  editor: TypeSaver | undefined,
+  // The CMS's own app, which the tools read through and Apply saves through, with the SDK in this process
+  api: Pick<Hono<any>, 'request'>,
 ) {
-  const app = new Hono<AdminEnv>()
-  const changes = proposals(db, types, migrations, versions, editor, hooks)
+  const app = new Hono<ApiEnv>()
+  const changes = proposals(db, types, migrations, versions, editor)
   const offered = offeredTools(!!editor)
   const specs = offered.map(specOf)
   const drive = storage && new DriveManager(storage)
 
-  const own = async (c: Context<AdminEnv>) => {
+  const own = async (c: Context<ApiEnv>) => {
     const id = c.req.param('id')
     const chat =
       isUuid(id) &&
@@ -372,7 +372,7 @@ export function chatRoutes(
 
   // A chat its person reads and writes in, which anyone signed in can also read once a version links to it, so an
   // audit can open the conversation behind a change
-  const readable = async (c: Context<AdminEnv>) => {
+  const readable = async (c: Context<ApiEnv>) => {
     const id = c.req.param('id')
     const chat =
       isUuid(id) &&
@@ -635,7 +635,7 @@ export function chatRoutes(
   })
 
   // The proposals a request names, 1 to 100 of them, each once, and whether to publish them as they're applied
-  const named = async (c: Context<AdminEnv>) => {
+  const named = async (c: Context<ApiEnv>) => {
     const body = await c.req.json().catch(() => null)
     const ids = body?.ids
     const sound =
@@ -655,7 +655,19 @@ export function chatRoutes(
     const chat = await own(c)
     const { ids, publish } = await named(c)
     return c.json({
-      data: await changes.apply(chat.id, ids, c.var.user.id, { publish, origin: origin(c), person: c.var.user }),
+      data: await changes.apply(chat.id, ids, c.var.user.id, {
+        publish,
+        // As the person, linked to the chat, so the site's hooks see the assistant as the source
+        cms: inProcess(
+          api,
+          {
+            principal: c.var.principal,
+            via: { chat: chat.id },
+            run: { user: c.var.user, source: 'assistant' },
+          },
+          origin(c),
+        ),
+      }),
     })
   })
 
@@ -750,15 +762,13 @@ export function chatRoutes(
       .executeTakeFirstOrThrow()
 
     const context: ToolContext = {
+      cms: inProcess(api, { principal: c.var.principal }, origin(c)),
       db,
       types,
       migrations,
       user: c.var.user,
-      origin: origin(c),
       versions,
-      storage,
       editor,
-      hooks,
     }
     return streamSSE(c, async (stream) => {
       const stop = new AbortController()

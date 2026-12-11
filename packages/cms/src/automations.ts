@@ -1,4 +1,5 @@
 import type { AutomationOptions, MailOptions, WebhookOptions } from '.'
+import type { ApiEnv } from './access'
 import { ActionFailed, actions, webhookNetworks } from './actions'
 import {
   baseInputSchemaFields,
@@ -10,7 +11,6 @@ import {
   validateServerValues,
 } from './core'
 import { Database, isUuid, uuidv7 } from './db'
-import type { AdminEnv } from './entries'
 import { RunRow, listRuns, parseRunQuery } from './query'
 import { automationSchema } from './schemas'
 import type { ContentType } from './types'
@@ -26,7 +26,7 @@ type AutomationRow = Selectable<Database['automations']>
 // Core checks conditions on a field, so an automation's are checked as a field's would be
 const asField = (conditions: Array<ConditionGroup>) => ({ type: 'automation', name: 'automation', conditions })
 
-const toAutomation = (row: AutomationRow) => ({
+export const toAutomation = (row: AutomationRow) => ({
   id: row.id,
   name: row.name,
   triggers: row.triggers,
@@ -38,7 +38,7 @@ const toAutomation = (row: AutomationRow) => ({
   updatedAt: row.updated_at,
 })
 
-const toRun = (row: RunRow, event?: { name: string; created_at: Date }) => ({
+export const toRun = (row: RunRow, event?: { name: string; created_at: Date }) => ({
   id: row.id,
   event: { id: row.event_id, name: event?.name, createdAt: event?.created_at },
   action: row.action,
@@ -97,7 +97,7 @@ export async function checkAutomation(db: Kysely<Database>, types: Map<string, C
 
 // The admin API for automations and their runs. Every route needs a session, which createApp checks.
 export function automationRoutes(db: Kysely<Database>, types: Map<string, ContentType>) {
-  const app = new Hono<AdminEnv>()
+  const app = new Hono<ApiEnv>()
 
   const find = async (id: string) => {
     const row = isUuid(id)
@@ -107,7 +107,7 @@ export function automationRoutes(db: Kysely<Database>, types: Map<string, Conten
     return row
   }
 
-  const save = async (c: Context<AdminEnv>, existing?: AutomationRow) => {
+  const save = async (c: Context<ApiEnv>, existing?: AutomationRow) => {
     const checked = await checkAutomation(db, types, await c.req.json().catch(() => ({})))
     if (checked.report) return c.json(checked.report, 422)
 

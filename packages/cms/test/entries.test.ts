@@ -1,5 +1,5 @@
 import { createApp } from '../src/app'
-import { createApiKey } from '../src/delivery'
+import { createApiKey } from '../src/keys'
 import { db } from './database'
 import { setUp, types } from './fixtures'
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest'
@@ -16,7 +16,7 @@ const send = async (method: string, path: string, body?: unknown) => {
   // Browsers send an Origin header with every POST, PUT and DELETE, which the CSRF check needs
   const headers: Record<string, string> = { cookie, origin: 'http://localhost' }
   if (body !== undefined) headers['content-type'] = 'application/json'
-  const response = await app.request(`/api${path}`, { method, headers, body: JSON.stringify(body) })
+  const response = await app.request(`/v1${path}`, { method, headers, body: JSON.stringify(body) })
   return { status: response.status, body: response.status === 204 ? null : await response.json() }
 }
 
@@ -37,7 +37,7 @@ const uris = async () =>
   )
 
 test('needs a session', async () => {
-  for (const path of ['/api/types', '/api/types/blog/entries', '/api/entries/0192f0c4-0000-7000-8000-000000000000']) {
+  for (const path of ['/v1/types', '/v1/types/blog/entries', '/v1/entries/0192f0c4-0000-7000-8000-000000000000']) {
     const response = await app.request(path)
     expect(response.status).toBe(401)
     expect(await response.json()).toEqual({ message: 'Unauthenticated.' })
@@ -84,7 +84,7 @@ test("creates and edits entries with the type's fields, saving a version each ti
     values: { title: 'Hello again', slug: 'hello-again' },
     version: 2,
   })
-  expect((await send('GET', `/entries/${entry.id}`)).body.data.slug).toBe('hello-again')
+  expect((await send('GET', `/entries/${entry.id}?status=draft&values=stored`)).body.data.slug).toBe('hello-again')
 
   const versions = await send('GET', `/entries/${entry.id}/versions`)
   const saved = { name: null, createdBy: { id: userId, name: 'Ada' }, createdAt: expect.any(String) }
@@ -113,12 +113,14 @@ test("creates and edits entries with the type's fields, saving a version each ti
   const first = await send('GET', `/entries/${entry.id}/versions/1`)
   expect(first.body.data.values).toEqual({ title: 'Hello', slug: 'hello', views: 3, featured: true })
   await send('PUT', `/entries/${entry.id}`, { values: first.body.data.values })
-  expect((await send('GET', `/entries/${entry.id}`)).body.data.slug).toBe('hello')
+  expect((await send('GET', `/entries/${entry.id}?status=draft&values=stored`)).body.data.slug).toBe('hello')
   expect((await send('GET', `/entries/${entry.id}/versions`)).body.data.map((v: any) => v.number)).toEqual([3, 2, 1])
 
   expect((await send('GET', `/entries/${entry.id}/versions/9`)).status).toBe(404)
   expect((await send('GET', '/entries/not-an-id')).status).toBe(404)
-  expect((await send('GET', '/types/nope/entries')).status).toBe(404)
+  expect((await send('GET', '/types/nope/entries?status=draft&values=stored&status=draft&values=stored')).status).toBe(
+    404,
+  )
 })
 
 test('lists entries a page at a time, with the delivery query model', async () => {
@@ -126,12 +128,12 @@ test('lists entries a page at a time, with the delivery query model', async () =
 
   const { body } = await send(
     'GET',
-    `/types/blog/entries?perPage=2&order=${encodeURIComponent('{"values.title":"asc"}')}`,
+    `/types/blog/entries?status=draft&values=stored&perPage=2&order=${encodeURIComponent('{"values.title":"asc"}')}`,
   )
   expect(body.data.map((entry: any) => entry.values.title)).toEqual(['One', 'Three'])
   expect(body.pagination).toEqual({ page: 1, perPage: 2, total: 3, lastPage: 2 })
 
-  expect((await send('GET', '/types/blog/entries?where=nope')).status).toBe(400)
+  expect((await send('GET', '/types/blog/entries?status=draft&values=stored&where=nope')).status).toBe(400)
 })
 
 test('slugs are unique among siblings, archived ones included', async () => {
@@ -204,7 +206,10 @@ test('orders pages among their siblings', async () => {
   const [a, , c] = [await page('A'), await page('B'), await page('C')]
 
   expect((await send('PUT', `/entries/${c.id}/position`, { position: 0 })).body.data.position).toBe(0)
-  const { body } = await send('GET', `/types/docs/entries?order=${encodeURIComponent('{"position":"asc"}')}`)
+  const { body } = await send(
+    'GET',
+    `/types/docs/entries?status=draft&values=stored&order=${encodeURIComponent('{"position":"asc"}')}`,
+  )
   expect(body.data.map((entry: any) => entry.slug)).toEqual(['c', 'a', 'b'])
 
   expect((await send('PUT', `/entries/${a.id}/position`, { position: -1 })).status).toBe(400)
@@ -217,9 +222,14 @@ test('archives and restores a page with what was archived along with it, and del
   const install = await page('Install', guide)
   const linux = await page('Linux', install)
   const mac = await page('Mac', install)
-  const live = async () => (await send('GET', '/types/docs/entries')).body.data.map((entry: any) => entry.slug)
+  const live = async () =>
+    (await send('GET', '/types/docs/entries?status=draft&values=stored&status=draft&values=stored')).body.data.map(
+      (entry: any) => entry.slug,
+    )
   const archived = async () =>
-    (await send('GET', '/types/docs/entries?archived=true')).body.data.map((entry: any) => entry.slug)
+    (await send('GET', '/types/docs/entries?status=draft&values=stored&archived=true')).body.data.map(
+      (entry: any) => entry.slug,
+    )
 
   await send('POST', `/entries/${mac.id}/archive`)
   const { body } = await send('POST', `/entries/${install.id}/archive`)
@@ -261,17 +271,18 @@ test('a singleton opens its one entry, created the first time', async () => {
 
 test('the delivery API serves a singleton once it is published', async () => {
   const key = await createApiKey(db, 'Website')
-  const deliver = (path = '') => app.request(`/v1/entries/home${path}`, { headers: { authorization: `Bearer ${key}` } })
+  const deliver = (path = '/types/home/entries') =>
+    app.request(`/v1${path}`, { headers: { authorization: `Bearer ${key}` } })
 
   // Opening it creates its entry without the headline that the generated types say is always there
   const { id } = (await send('GET', '/types/home/singleton')).body.data
   expect((await (await deliver()).json()).data).toEqual([])
-  expect((await deliver(`/${id}`)).status).toBe(404)
+  expect((await deliver(`/entries/${id}`)).status).toBe(404)
 
   await send('PUT', `/entries/${id}`, { values: { headline: 'Hi' } })
   expect((await (await deliver()).json()).data).toEqual([])
 
   await send('PUT', `/entries/${id}`, { values: { headline: 'Hi' }, publish: true })
   expect((await (await deliver()).json()).data).toMatchObject([{ id, values: { headline: 'Hi' } }])
-  expect((await deliver(`/${id}`)).status).toBe(200)
+  expect((await deliver(`/entries/${id}`)).status).toBe(200)
 })

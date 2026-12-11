@@ -6,7 +6,7 @@ import { adminServer, buildAdmin, builtAdmin } from './build'
 import { type ContentMigrationFile, checkEntries, contentMigrations, loadContentMigrations } from './content'
 import { flattenValidationReport, inputs, validateServerValues } from './core'
 import { Database, createDb, uuidv7 } from './db'
-import { createApiKey } from './delivery'
+import { createApiKey } from './keys'
 import { makeMigration, notesOf } from './makeMigration'
 import { makePlugin, runStep } from './makePlugin'
 import { loadMigrations, migrationsDir, ranMigrations, readMigrations, rollback, status } from './migrator'
@@ -14,9 +14,8 @@ import { hashPassword } from './passwords'
 import { isBuiltIn, registerPlugins } from './plugins'
 import { rebuildLinks, runMigrations, todosIn } from './runMigrations'
 import { apiKeySchema, apiKeyScopes, resetSchema, userSchema } from './schemas'
-import { hookRuntime } from './sorlo'
 import { Refused, exportContent, importContent, summary } from './transfer'
-import { loadSchema } from './types'
+import { type ContentType, loadSchema } from './types'
 import { firstAccount } from './users'
 import type { FieldSchema } from '@sorlo/forms'
 import { Kysely } from 'kysely'
@@ -141,13 +140,12 @@ const commands: Record<string, Command> = {
         const [folder = 'content'] = args.filter((arg) => !arg.startsWith('--'))
         const { content } = await loadAllMigrations()
         const types = await loadProjectTypes()
-        const sources = { db, types, migrations: async () => content, versions: config.versions }
         const moved = await importContent(db, resolve(folder), {
           types,
           migrations: content,
           storage: config.storage,
           media: config.media,
-          hooks: args.includes('--no-hooks') ? undefined : hookRuntime(config, sources),
+          hooks: args.includes('--no-hooks') ? undefined : hooksOf(db, types, async () => content),
         })
         console.log(`Imported ${summary(moved)} from ${folder.replace(/\/+$/, '')}/.`)
       }),
@@ -159,6 +157,13 @@ const commands: Record<string, Command> = {
     run: makeApiKey,
   },
 }
+
+// The site's hooks, with the SDK their writes use going to the CMS's routes in this process, as the servers' do
+const hooksOf = (
+  db: Kysely<Database>,
+  types: Map<string, ContentType>,
+  migrations: () => Promise<Record<string, ContentMigrationFile>>,
+) => createApp(db, types, { hooks: config, migrations, versions: config.versions, storage: config.storage }).hooks
 
 // Load the site project's content types and shared groups, or list their problems and stop
 const loadProjectSchema = () =>
@@ -213,12 +218,7 @@ async function migrateAll(db: Kysely<Database>, next: string) {
 
   // The site's hooks, for content migrations that opt into them
   const hooks = Object.values(content).some((file) => file.hooks === true)
-    ? hookRuntime(config, {
-        db,
-        types: await loadProjectTypes(),
-        migrations: async () => content,
-        versions: config.versions,
-      })
+    ? hooksOf(db, await loadProjectTypes(), async () => content)
     : undefined
   const { ran: names, failed, links } = await runMigrations(db, { cms, content, links: projectLinks, hooks })
   if (names.length) console.log(names.map((name) => `Migrated ${name}`).join('\n'))

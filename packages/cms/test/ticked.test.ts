@@ -37,7 +37,7 @@ const send = async (method: string, path: string, body?: unknown) => {
   // Browsers send an Origin header with every POST, PUT and DELETE, which the CSRF check needs
   const headers: Record<string, string> = { cookie, origin: 'http://localhost' }
   if (body !== undefined) headers['content-type'] = 'application/json'
-  const response = await app.request(`/api${path}`, { method, headers, body: JSON.stringify(body) })
+  const response = await app.request(`/v1${path}`, { method, headers, body: JSON.stringify(body) })
   return { status: response.status, body: await response.json() }
 }
 
@@ -95,7 +95,10 @@ test("Select all finds every entry the list's query finds, in the order the list
   expect(all).toEqual({ status: 200, body: { data: [chair.id, desk.id, stool.id, lamp.id] } })
   const pages = []
   for (const at of [1, 2]) {
-    const { body } = await send('GET', `/types/blog/entries?order=${JSON.stringify(order)}&perPage=2&page=${at}`)
+    const { body } = await send(
+      'GET',
+      `/types/blog/entries?status=draft&values=stored&order=${JSON.stringify(order)}&perPage=2&page=${at}`,
+    )
     pages.push(...body.data.map((entry: { id: string }) => entry.id))
   }
   expect(pages).toEqual(all.body.data)
@@ -111,7 +114,9 @@ test("Select all finds every entry the list's query finds, in the order the list
   // The list's own checks, so a where or order it can't take gets the same reply
   for (const bad of [{ where: [[{ field: 'values.nope', op: '=', value: 1 }]] }, { order: { title: 'up' } }]) {
     const params = new URLSearchParams(Object.entries(bad).map(([key, value]) => [key, JSON.stringify(value)]))
-    expect(await ids('blog', bad)).toEqual(await send('GET', `/types/blog/entries?${params}`))
+    expect(await ids('blog', bad)).toEqual(
+      await send('GET', `/types/blog/entries?status=draft&values=stored&${params}`),
+    )
     expect((await ids('blog', bad)).status).toBe(400)
   }
   expect((await ids('nope')).status).toBe(404)

@@ -17,7 +17,7 @@ Run `sorlo` from a site project: `npx sorlo dev` in a terminal while you work on
 | `sorlo export [folder]`       | Writes the site's content to a folder, `content` unless named, as [Exporting and importing](export-and-import.md) describes                                                                                                                     |
 | `sorlo import [folder]`       | Loads an export, from `content` unless named, into a site with no content yet, running the site's [hooks](hooks.md) unless `--no-hooks` is given                                                                                                |
 | `sorlo user:password <email>` | Sets someone's password, asked for hidden, and signs them out everywhere, for a site whose only person forgot theirs and that sends no email                                                                                                    |
-| `sorlo make:api-key`          | Creates a key for the delivery API, shown just once. `--preview`, `--types` and `--submit` give it those [permissions](api.md#api-keys)                                                                                                         |
+| `sorlo make:api-key`          | Creates a key for the API, shown just once. `--preview`, `--types` and `--submit` give it those [permissions](api.md#api-keys)                                                                                                         |
 
 Every command but `sorlo types` stops on a Node older than 22.18, which can't run `sorlo.config.ts`, and when a plugin's field type is taken, listing each, as [Plugins](plugins.md) describes. `sorlo start` warns when [`url`](people.md#settings) isn't set. It also sets `NODE_ENV` to `production`, unless the environment or `.env` sets it, as `next start` does, so a `sorlo.config.ts` that checks it gets its production settings wherever the server runs.
 
@@ -75,6 +75,6 @@ The second comes from `.sorlo/admin/build.json`, which records the CMS's version
 
 ## Logs and stopping
 
-Both servers log a line as each request arrives and one as it's answered, such as `--> GET /v1/entries/blog?page=2 200 12ms`, but none for [`/health`](deploying.md), and errors go to stderr with stack traces that name the CMS's TypeScript source.
+Both servers log a line as each request arrives and one as it's answered, such as `--> GET /v1/types/blog/entries?page=2 200 12ms`, but none for [`/health`](deploying.md), and errors go to stderr with stack traces that name the CMS's TypeScript source.
 
 On SIGTERM, as a host stops a container, or SIGINT, as Ctrl-C does, they stop taking connections, let the automations worker finish the run it's on, such as a webhook waiting for its reply, end whatever is still open after 5 seconds, such as a chat's streaming reply, which then stops as it does when its person leaves, give what they cut a second to finish, such as that chat storing the reply it had written, close the database and exit 0. npm passes Ctrl-C on to the command it runs, which the terminal has sent it too, so a signal within a second of the first counts as the same one, and a later one exits at once.

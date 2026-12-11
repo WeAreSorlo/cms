@@ -1,10 +1,11 @@
 import { form, holdsOne, idsOf, media, relationship, relationshipOptions, shared, sharedOptions } from '../src/fields'
-import { ContentType, Entry, GroupsContext, TypesContext, api, errorMessage, pluginInputs, titleOf } from './api'
+import { ContentType, Entry, GroupsContext, TypesContext, cms, errorMessage, pluginInputs, titleOf } from './api'
 import { Media, MediaLibrary, Thumbnail } from './media'
 import { Badge, Chips, Dialog, EmptyState, IconButton, Loading, Notice, TypeIcon } from './ui'
 import { type PickedEntry, type PickedFile, type Pickers, PickersContext, lexical } from '@sorlo/field-lexical'
 import { markdown } from '@sorlo/field-markdown'
 import Form, { FieldSchema, Input, inputs, useFieldContext } from '@sorlo/forms'
+import type { Condition } from '@sorlo/sdk'
 import { CircleAlert, Plus, Search, X } from 'lucide-react'
 import { type ReactNode, Suspense, lazy, useContext, useEffect, useMemo, useRef, useState } from 'react'
 
@@ -83,10 +84,10 @@ export function useLinkNames(entries: Array<string>, files: Array<string>, forms
     // link to hundreds of different entries
     Promise.all(
       newEntries.map(async (id): Promise<[string, string | null]> => {
-        const entry: Entry | undefined = await api('GET', `/entries/${id}`).then(
-          ({ body }) => body.data,
-          () => undefined,
-        )
+        const entry: Entry | undefined = await cms
+          .entry(id)
+          .get({ drafts: true, stored: true })
+          .catch(() => undefined)
         const type = entry && types.get(entry.type)
         return [id, type ? `${titleOf(type, entry)}${entry.archivedAt ? ' (archived)' : ''}` : null]
       }),
@@ -94,17 +95,16 @@ export function useLinkNames(entries: Array<string>, files: Array<string>, forms
 
     for (let start = 0; start < newFiles.length; start += 100) {
       const ids = newFiles.slice(start, start + 100)
-      const where = encodeURIComponent(JSON.stringify([[{ field: 'id', op: 'in', value: ids }]]))
-      api('GET', `/media?perPage=100&where=${where}`)
-        .then(({ body }) => name(ids.map((id) => [id, body.data.find((file: Media) => file.id === id)?.name ?? null])))
+      cms.media
+        .list({ perPage: 100, where: [[{ field: 'id', op: 'in', value: ids }]] })
+        .then(({ data }) => name(ids.map((id) => [id, data.find((file) => file.id === id)?.name ?? null])))
         .catch(() => name(ids.map((id) => [id, null])))
     }
 
     if (newForms.length) {
-      api('GET', '/forms')
-        .then(({ body }) =>
-          name(newForms.map((id) => [id, body.data.find((form: { id: string }) => form.id === id)?.label ?? null])),
-        )
+      cms.forms
+        .list()
+        .then((forms) => name(newForms.map((id) => [id, forms.find((form) => form.id === id)?.label ?? null])))
         .catch(() => name(newForms.map((id) => [id, null])))
     }
   }, [newEntries.join(), newFiles.join(), newForms.join()])
@@ -159,8 +159,15 @@ function RelationshipPicker() {
   )
   const [open, setOpen] = useState(false)
   const links = useLinks<Entry>(async (ids) => {
-    const found = await Promise.all(ids.map((id) => api('GET', `/entries/${id}`).catch(() => null)))
-    return Object.fromEntries(ids.map((id, index) => [id, found[index]?.body.data ?? null]))
+    const found = await Promise.all(
+      ids.map((id) =>
+        cms
+          .entry(id)
+          .get({ drafts: true, stored: true })
+          .catch(() => null),
+      ),
+    )
+    return Object.fromEntries(ids.map((id, index) => [id, found[index]]))
   })
 
   const title = (id: string) => {
@@ -237,13 +244,17 @@ function EntrySearch({
   useEffect(() => {
     if (!type) return
     const field = type.titleField ? `values.${type.titleField}` : type.slugField && 'slug'
-    const params = new URLSearchParams({ order: '{"createdAt":"desc"}', perPage: '20' })
-    if (query.search && field) params.set('where', JSON.stringify([[{ field, op: 'like', value: query.search }]]))
+    const where: Array<Array<Condition>> = query.search && field ? [[{ field, op: 'like', value: query.search }]] : []
 
     // A slow reply to an earlier search mustn't replace a newer one
     let current = true
-    api('GET', `/types/${type.name}/entries?${params}`)
-      .then(({ body }) => current && setFound(body.data))
+    cms
+      .entries(type.name)
+      .drafts()
+      .stored()
+      .query({ where, order: { createdAt: 'desc' } })
+      .paginate(20)
+      .then(({ data }) => current && setFound(data))
       .catch((error) => current && setError(errorMessage(error)))
     return () => {
       current = false
@@ -295,9 +306,8 @@ function MediaPicker() {
   const { id, labelId, aria, label, options } = useFieldContext()
   const [open, setOpen] = useState(false)
   const links = useLinks<Media>(async (ids) => {
-    const where = JSON.stringify([[{ field: 'id', op: 'in', value: ids }]])
-    const { body } = await api('GET', `/media?perPage=100&where=${encodeURIComponent(where)}`)
-    return Object.fromEntries(ids.map((id) => [id, body.data.find((file: Media) => file.id === id) ?? null]))
+    const { data } = await cms.media.list({ perPage: 100, where: [[{ field: 'id', op: 'in', value: ids }]] })
+    return Object.fromEntries(ids.map((id) => [id, data.find((file) => file.id === id) ?? null]))
   })
 
   return (
@@ -398,10 +408,7 @@ function FormPicker() {
   const [forms, setForms] = useState<Array<{ id: string; label: string; open: boolean }>>()
   const [problem, setProblem] = useState('')
   useEffect(() => {
-    api('GET', '/forms').then(
-      ({ body }) => setForms(body.data),
-      (error) => setProblem(errorMessage(error)),
-    )
+    cms.forms.list().then(setForms, (error) => setProblem(errorMessage(error)))
   }, [])
   const known = !value || forms?.some((each) => each.id === value)
   // Until the forms load, or when they can't, the one it holds is named as that
@@ -447,9 +454,8 @@ export function RichTextPickers({ children }: { children: ReactNode }) {
       media: () => new Promise<PickedFile | null>((done) => setOpen({ kind: 'media', done })),
       entry: () => new Promise<PickedEntry | null>((done) => setOpen({ kind: 'entry', done })),
       files: async (ids) => {
-        const where = encodeURIComponent(JSON.stringify([[{ field: 'id', op: 'in', value: ids }]]))
-        const { body } = await api('GET', `/media?perPage=100&where=${where}`)
-        return Object.fromEntries(ids.map((id) => [id, body.data.find((file: Media) => file.id === id) ?? null]))
+        const { data } = await cms.media.list({ perPage: 100, where: [[{ field: 'id', op: 'in', value: ids }]] })
+        return Object.fromEntries(ids.map((id) => [id, data.find((file) => file.id === id) ?? null]))
       },
     }),
     [],

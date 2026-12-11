@@ -7,7 +7,7 @@ This repo holds the CMS, `@sorlo/cms`, and its SDK, `@sorlo/sdk`, with `create-s
 | Folder                    | What it is                                                                             |
 | ------------------------- | -------------------------------------------------------------------------------------- |
 | `packages/cms`            | `@sorlo/cms`: the Hono server (`src/`), the admin UI (`admin/`) and the `sorlo` CLI    |
-| `packages/sdk`            | `@sorlo/sdk`: the typed client for the delivery API, and `sorlo types pull`            |
+| `packages/sdk`            | `@sorlo/sdk`: the typed client for the API, and `sorlo types pull`                     |
 | `packages/create-sorlo`   | `create-sorlo`: `npm create sorlo@latest`, which makes a site from the starter         |
 | `packages/ai-anthropic`   | `@sorlo/ai-anthropic`: Anthropic's Claude as the assistant's AI provider               |
 | `packages/ai-openai`      | `@sorlo/ai-openai`: OpenAI's models as the assistant's AI provider                     |
@@ -26,7 +26,7 @@ npm run db          # Postgres 17 on localhost:5432
 npm run dev         # builds the server code again, then runs sorlo dev: the admin is at http://localhost:4100/admin/
 ```
 
-`sorlo dev` runs the migrations as it starts, then prints a link for making the first account, as [People](docs/people.md#the-first-account) describes. Then, in another terminal, make a key for the delivery API that can pull types:
+`sorlo dev` runs the migrations as it starts, then prints a link for making the first account, as [People](docs/people.md#the-first-account) describes. Then, in another terminal, make a key for the API that can pull types:
 
 ```bash
 cd examples/sandbox
@@ -61,7 +61,7 @@ npm links each package's folder rather than copying it, so the packages' own dep
 - **Content types** are JSON files in a site's `schema/types`. The server checks entries with the same Sorlo Forms inputs that render them in the admin.
 - **The admin,** in `packages/cms/admin`, is a React app that Vite builds as a library into `admin/dist`, `@sorlo/cms/admin`, with its styles and without React, React DOM and Sorlo Forms, which the site's build shares with its plugins. Its one export is `mount`, in `main.tsx`. A site's `sorlo build` bundles an entry that mounts it with the plugins' fields into the site's `.sorlo/admin`, which the server serves at `/admin/`, and `sorlo dev` serves that entry through Vite. `src/build.ts` writes the entry and runs Vite for both. Every form in the admin, sign-in included, is built with Sorlo Forms.
 - **AI providers,** `packages/ai-anthropic` and `packages/ai-openai`, are packages of their own that sites install, each converting the CMS's message parts, in `packages/cms/src/ai.ts`, to its API's and back. The CMS depends on none of them, and they import only its types.
-- **The SDK,** in `packages/sdk`, is the typed client for the delivery API, and `sorlo types pull`. It runs in sites' frontends, so it never imports server code.
+- **The SDK,** in `packages/sdk`, is the typed client for the API, and `sorlo types pull`. It runs in sites' frontends, so it never imports server code.
 - **The docs,** in `docs/`, go in the CMS's package too: its build copies them to `packages/cms/docs`, where `sorlo dev`'s [notes for coding agents](docs/cli.md#notes-for-coding-agents) point a site's agents. So a link in them stays inside the folder or is a full URL, which `test/docs.test.ts` checks. The notes themselves are in `packages/cms/src/agents.ts`, and changing them changes `examples/sandbox/AGENTS.md` at the next `npm run dev`, so commit the two together.
 - **`create-sorlo`,** in `packages/create-sorlo`, downloads the starter's `main` as GitHub's tarball and unpacks it with the system's `tar`, leaving out the starter's `LICENSE` and naming the root `package.json` after the folder. For a database of the person's own, or an AI provider's key, it writes `cms/.env` from `cms/.env.example`, and for a provider they choose from its list it writes the provider into `cms/sorlo.config.ts`, on the line the starter leaves for `ai`. Then it runs the site's `npm install`, then for a provider `npm install` of its package at the CMS's version, its `npm run db` for Postgres in Docker, and its `npm run setup`, which is the starter's, so a change to what a new site gets is usually a change to the starter. `npm create` downloads it each time, so it has no dependencies: it asks with `node:readline`, as the CLI does, and reads its flags with `parseArgs`.
 - **Fields the CMS includes,** `packages/field-markdown` and `packages/field-lexical`, are Sorlo Forms inputs in packages of their own, so they work without the CMS and keep their editors' dependencies out of the server. The server registers each one's entry without a component in `cmsInputs`, in `src/relations.ts`, and the admin its main entry in `useInputs`, in `admin/fields.tsx`, and in `formatValue`, in `admin/api.ts`. The Lexical field comes in as a plugin, `lexical()` from its `/plugin` entry, in `builtInPlugins`, since it needs the plugin fields' `links`, `resolve` and `deliver` for `entry_relations`, `with` and their HTML, and a site's own `lexical({ entryLinks })` replaces it. The admin gives it its media library and entry search through `RichTextPickers`, in `admin/fields.tsx`. A site's [plugins](docs/plugins.md) join both the same way: `registerPlugins`, in `src/plugins.ts`, adds their fields to `cmsInputs` as the CLI loads `sorlo.config.ts`, and `mount` adds their full inputs to `pluginInputs`, which `useInputs` and `formatValue` include.
@@ -89,7 +89,7 @@ CI, in `.github/workflows/ci.yml`, runs the format check, the typecheck, the bui
 ## Pull requests
 
 - Run `npm run format`, `npm run typecheck` and `npm test` first.
-- Open an issue before changing what the APIs accept or return, since sites and the SDK depend on their shape.
+- Until Sorlo is published, what the APIs accept or return can change without keeping the old shape, as long as every caller, the SDK and the docs change with it. Open an issue first for a new shape the API exposes.
 - Keep each pull request to one change, with tests for what it adds or fixes, and a changeset if sites will notice it.
 
 ## Changesets

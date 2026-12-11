@@ -18,12 +18,12 @@ beforeEach(async () => {
 afterAll(() => db.destroy())
 
 const make = (values: object, to = app) =>
-  to.request('/api/session/setup', {
+  to.request('/v1/session/setup', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(values),
   })
-const isOpen = async (to = app) => (await (await to.request('/api/session/setup')).json()).data.open
+const isOpen = async (to = app) => (await (await to.request('/v1/session/setup')).json()).data.open
 const ada = { name: 'Ada', email: 'Ada@Example.com', password: 'correct horse' }
 const closed = { message: 'Someone has made the first account already, so sign in.' }
 
@@ -37,7 +37,7 @@ test('makes the first account with the code, signing its person in, and then nev
   expect(made.status).toBe(200)
   expect(await made.json()).toEqual({ data: { id: expect.any(String), email: 'ada@example.com', name: 'Ada' } })
   const cookie = made.headers.get('set-cookie')!.split(';')[0]
-  expect((await app.request('/api/session', { headers: { cookie } })).status).toBe(200)
+  expect((await app.request('/v1/session', { headers: { cookie } })).status).toBe(200)
   const [row] = await db.selectFrom('users').selectAll().execute()
   expect(await verifyPassword('correct horse', row.password_hash)).toBe(true)
 

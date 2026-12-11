@@ -1,62 +1,16 @@
-import { ContentType, TypesContext, api, errorMessage, shortDate } from './api'
+import { ContentType, TypesContext, cms, errorMessage, shortDate } from './api'
 import { Badge, EmptyState, Notice, PageHeader, Panel, focusHeading, useConfirm, useToast } from './ui'
+import type { MigrationCheck as Check, Migration, MigrationListing as Listing, MigrationRun as Run } from '@sorlo/sdk'
 import { CircleCheck } from 'lucide-react'
 import { ReactNode, createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 
 // The admin's Migrations page and the notice above every other page while migrations wait. Anyone
 // signed in sees what waits, and in sorlo dev, where the type editor is, Run runs it as sorlo migrate does.
 
-// A migration as GET /api/migrations lists it, in the order sorlo migrate runs them
-export interface Migration {
-  name: string
-  kind: 'cms' | 'content'
-  status: 'waiting' | 'ran'
-  batch: number | null
-  ranAt: string | null
-  // A waiting content migration's helper calls, its flags and TODOs, or why it doesn't load
-  steps?: Array<Step>
-  notes?: Array<{ kind: 'flag' | 'todo'; line: number; text: string }>
-  problem?: string | null
-}
+export type { Check, Migration, Run }
 
 // A helper call, with its arguments by name
-interface Step {
-  helper: string
-  type?: string
-  path?: string
-  from?: string
-  to?: string
-  value?: unknown
-}
-
-// A run, which the server keeps in memory until it restarts
-export interface Run {
-  status: 'running' | 'done' | 'failed'
-  migrations: Array<string>
-  ran: Array<string>
-  step: { kind: 'migration' | 'links'; name: string | null; done: number | null; total: number | null } | null
-  failed: { name: string | null; message: string } | null
-  startedBy: { id: string; name: string }
-  startedAt: string
-  finishedAt: string | null
-}
-
-export interface Listing {
-  data: Array<Migration>
-  // A hash of what waits, which Run sends back, so it runs only what the page showed
-  waiting: string | null
-  run: Run | null
-}
-
-// What sorlo migrate --check lists, up to 100 of them, and how many entries don't pass in all
-export interface Check {
-  entries: number
-  failures: Array<{
-    entry: { id: string; type: string; title: string | null; archived: boolean }
-    copy: 'draft' | 'live'
-    messages: Record<string, Array<string>>
-  }>
-}
+type Step = NonNullable<Migration['steps']>[number]
 
 // The list the shell keeps for its notice and the Migrations page: loaded when the admin opens and whenever the types
 // load again, which is when migrations are written, and every second while a run goes, so every page follows it
@@ -65,10 +19,10 @@ export function useMigrations(types: unknown) {
   const [problem, setProblem] = useState('')
   const reload = useCallback(async (): Promise<Listing | undefined> => {
     try {
-      const { body } = await api('GET', '/migrations')
-      setListing(body)
+      const reply = await cms.migrations.list()
+      setListing(reply)
       setProblem('')
-      return body
+      return reply
     } catch (error) {
       setProblem(errorMessage(error))
     }
@@ -563,9 +517,10 @@ export function MigrationsPage({ editable }: { editable: boolean }) {
     setBusy('run')
     setProblem('')
     try {
-      const { body } = await api('POST', '/migrations/run', { waiting: listing.waiting })
-      setSaid(`Running ${plural(body.data.migrations.length, 'migration')}…`)
-      setListing({ ...listing, run: body.data })
+      // Nothing waits when waiting is null, which the server refuses either way
+      const started = await cms.migrations.run(listing.waiting)
+      setSaid(`Running ${plural(started.migrations.length, 'migration')}…`)
+      setListing({ ...listing, run: started })
     } catch (error) {
       setProblem(errorMessage(error))
       // What waits may have changed, so the page shows it as it is now. Run goes once nothing waits, so focus moves
@@ -582,7 +537,7 @@ export function MigrationsPage({ editable }: { editable: boolean }) {
     setBusy('check')
     setProblem('')
     try {
-      const { data } = (await api('GET', '/migrations/check')).body
+      const data = await cms.migrations.check()
       setCheck(data)
       setSaid(checkWords(data))
     } catch (error) {

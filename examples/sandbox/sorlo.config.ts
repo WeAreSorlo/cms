@@ -1,3 +1,4 @@
+import { anthropic } from '@sorlo/ai-anthropic'
 import { defineConfig } from '@sorlo/cms'
 import { FSDriver } from 'flydrive/drivers/fs'
 
@@ -20,6 +21,10 @@ export default defineConfig({
     // transporter.sendMail(message)
     send: async (message) => console.log(`Email to ${message.to.join(', ')}: ${message.subject}\n\n${message.text}\n`),
   },
+  // The MCP server, whose tokens can be given Publish changes, and the admin's assistant, which needs ANTHROPIC_API_KEY,
+  // such as in .env
+  mcp: { publish: true },
+  ai: process.env.ANTHROPIC_API_KEY ? anthropic() : undefined,
   // Lets webhooks reach test servers on this machine
   webhooks: { allowNetworks: ['127.0.0.0/8', '::1'] },
   // The editor's Preview button, opening a post's saved draft on the site, here a frontend on port 3000. A site's

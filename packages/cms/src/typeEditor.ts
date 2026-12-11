@@ -1,7 +1,7 @@
+import { type ApiEnv, can } from './access'
 import { appliedMigrations, loadContentMigrations } from './content'
 import { inputs, pickValues, validateServerValues } from './core'
 import type { Database } from './db'
-import type { AdminEnv } from './entries'
 import { collapseUses, expandFields, isUse, someField, usesOf } from './fields'
 import { diffTypes, makeMigration } from './makeMigration'
 import { groupSchema, typeSchema } from './schemas'
@@ -411,11 +411,12 @@ export function typeRoutes(
     previews = [],
   }: { mcp?: false | { publish: boolean }; ai?: boolean; mail?: boolean; previews?: Array<string> } = {},
 ) {
-  const app = new Hono<AdminEnv>()
+  const app = new Hono<ApiEnv>()
 
   // Only the types there are now, which the type editor can change
-  app.get('/types', (c) =>
-    c.json({
+  app.get('/types', (c) => {
+    can(c, 'types')
+    return c.json({
       data: [...types.values()],
       groups: [...groups.values()],
       editable: !!saver,
@@ -423,12 +424,13 @@ export function typeRoutes(
       ai,
       mail,
       previews: previews.filter((name) => types.has(name)),
-    }),
-  )
+    })
+  })
 
   const editable =
-    (what: string): MiddlewareHandler<AdminEnv> =>
-    async (_c, next) => {
+    (what: string): MiddlewareHandler<ApiEnv> =>
+    async (c, next) => {
+      can(c, 'typeEditor')
       if (!saver)
         throw new HTTPException(403, { message: `${what} can only be changed in development, with sorlo dev.` })
       await next()
@@ -440,7 +442,7 @@ export function typeRoutes(
   }
 
   // Create or replace a type from its settings and fields, renaming its file when its name changes
-  const save = async (c: Context<AdminEnv>, name?: string) => {
+  const save = async (c: Context<ApiEnv>, name?: string) => {
     const saved = await saver!.save(await c.req.json().catch(() => ({})), name)
     if (saved.report) return c.json(saved.report, 422)
     return c.json({ data: saved.data, migration: saved.migration }, name ? 200 : 201)
@@ -473,7 +475,7 @@ export function typeRoutes(
   })
 
   // Create or replace a shared group from its settings and fields, renaming its file when its name changes
-  const saveGroup = async (c: Context<AdminEnv>, name?: string) => {
+  const saveGroup = async (c: Context<ApiEnv>, name?: string) => {
     const saved = await saver!.saveGroup(await c.req.json().catch(() => ({})), name)
     if (saved.report) return c.json(saved.report, 422)
     return c.json({ data: saved.data, migration: saved.migration }, name ? 200 : 201)

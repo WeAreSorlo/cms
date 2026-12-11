@@ -29,13 +29,13 @@ A plugin is `{ name, fields, admin }`, and `@sorlo/cms` exports its type, `Plugi
 | `admin`                                   | The module the admin's build imports each field's full input from, as an export named after its field type: a package, such as `sorlo-field-rating`, or a path from `sorlo.config.ts`, such as `./fields/rating.tsx` |
 | `contentHooks`, `mediaHooks`, `formHooks` | [Hooks](hooks.md), as `sorlo.config.ts` takes them, which run before the site's own                                                                                                                                  |
 
-A field can also say what the CMS needs of a value that links within it, or that the delivery API returns as something else, as the [rich text fields](content-types.md#rich-text-fields) do. Each is optional:
+A field can also say what the CMS needs of a value that links within it, or that the API returns as something else, as the [rich text fields](content-types.md#rich-text-fields) do. Each is optional:
 
 | Key             | What it holds                                                                                                                                                                      |
 | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `links`         | `(value, schema)` giving `{ entries, media }`, the IDs the value links to, which `entry_relations` records, so Used by lists the entry                                             |
 | `resolve`       | `(value, schema, found)` giving the value as `with` returns it, from `found.entries` and `found.media`, the linked entries and files by ID. A field with it is one `with` can name |
-| `deliver`       | `(value, schema, found)` giving what the delivery API returns in place of the value, such as HTML, with what its `links` link to in `found`                                        |
+| `deliver`       | `(value, schema, found)` giving what the API returns in place of the value, such as HTML, with what its `links` link to in `found`                                        |
 | `deliveredType` | Like `typeValue`, the TypeScript type of what `deliver` returns, for `sorlo types pull`                                                                                            |
 
 The server checks and types values with `fields`, as it does Sorlo Forms' own inputs, so saves, type files, `sorlo types pull` and the [assistant](assistant.md)'s field types all take them. It never imports `admin`, so an editor and its browser-only code stay out of the server. The admin's build imports each field by its name, so a module without one fails the build, naming it.
@@ -155,6 +155,6 @@ Once it's published, the site installs it from npm instead, and the lines go.
 A plugin runs with every right the CMS has, as any dependency does, and the CMS doesn't sandbox it:
 
 - **On the server,** `sorlo.config.ts` imports it, so its code runs in the CMS's process, with the database, the site's environment and its secrets.
-- **In editors' browsers,** its components run in the admin, signed in as whoever is using it, so they can do anything that person can, through the [admin API](admin-api.md).
+- **In editors' browsers,** its components run in the admin, signed in as whoever is using it, so they can do anything that person can, through the [API](admin-api.md).
 
 So install plugins as you would any package the server runs: from people you trust, at versions your lockfile pins, reviewed before an upgrade.

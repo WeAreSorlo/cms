@@ -7,7 +7,7 @@ import {
   signInSchema,
   userSchema,
 } from '../src/schemas'
-import { api, count, errorMessage, shortDate } from './api'
+import { SorloError, cms, count, errorMessage, reportOf, shortDate } from './api'
 import { CellText } from './entries'
 import { NewToken } from './keys'
 import {
@@ -25,50 +25,13 @@ import {
   useToast,
 } from './ui'
 import Form, { FieldSchema, FormHandle, ValidationReport } from '@sorlo/forms'
+import type { Account, Invite, Person, SignedIn } from '@sorlo/sdk'
 import { KeyRound, LogOut, Trash2, UserMinus, UserPlus, Users } from 'lucide-react'
 import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 // People, how they sign in, and each person's own account
 
-// Who's signed in, as sign-in replies them
-export interface SignedIn {
-  id: string
-  email: string
-  name: string
-}
-
-// A person as the admin API returns them
-export interface Person {
-  id: string
-  name: string
-  email: string
-  createdAt: string
-  lastActiveAt: string | null
-  invitedBy: { id: string; name: string } | null
-  removedAt: string | null
-  removedBy: { id: string; name: string } | null
-}
-
-// An invite as the admin API returns it. Only the reply that makes it holds its link, since only its hash is kept.
-export interface Invite {
-  id: string
-  email: string
-  invitedBy: { id: string; name: string } | null
-  createdAt: string
-  expiresAt: string
-  // The person removed whom accepting brings back
-  restores: { id: string; name: string; removedAt: string } | null
-  link?: string
-  emailed?: boolean
-}
-
-export interface Account {
-  id: string
-  name: string
-  email: string
-  createdAt: string
-  otherSessions: number
-}
+export type { Invite, Person, SignedIn }
 
 // Such as 3 Nov, 14:02, or Never
 const when = (iso: string | null) => (iso ? shortDate(iso) : 'Never')
@@ -78,16 +41,6 @@ let resetDone = false
 
 // What a page before signing in makes of its form's reply: nothing more to do, a report for the form, or a problem
 type Outcome = void | { report: ValidationReport } | { problem: string }
-
-// Posts a page's form before signing in, giving the reply's status and body
-async function post(path: string, values: unknown) {
-  const response = await fetch(`/api${path}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(values),
-  })
-  return { status: response.status, body: await response.json().catch(() => null) }
-}
 
 // A page before signing in, as sign-in looks: the name, then a card with a core form and its one button, which Enter
 // in a field presses, since core's form has no submit button. Once there's nothing left to send, its form goes and
@@ -195,11 +148,14 @@ export function SignIn({ onSignIn }: { onSignIn: (user: SignedIn) => void }) {
       failure="Couldn't sign in. Try again in a moment."
       after={<CardLink href='#/forgot'>Forgot your password?</CardLink>}
       onSend={async (values) => {
-        const { status, body } = await post('/session', values)
-        if (status === 200) return onSignIn(body.data)
-        if (status === 422) return { report: body }
-        if (status === 429) return { problem: body.message }
-        throw new Error(body?.message)
+        try {
+          return onSignIn(await cms.session.signIn(values as { email: string; password: string }))
+        } catch (error) {
+          const report = reportOf(error)
+          if (report) return { report }
+          if (error instanceof SorloError && error.status === 429) return { problem: error.message }
+          throw error
+        }
       }}
     />
   )
@@ -226,14 +182,23 @@ export function SetupPage({
       working='Making it…'
       failure="Couldn't make the account. Try again in a moment."
       onSend={async (values) => {
-        const { status, body } = await post('/session/setup', code ? { ...values, code } : values)
-        if (status === 200) return onSignIn(body.data)
-        // The form has no code field when the link brought the code
-        if (status === 422 && code && body?.fields?.code?.isValid === false)
-          return { problem: body.fields.code.messages[0] }
-        if (status === 422) return { report: body }
-        if (status === 409) return onClosed()
-        throw new Error(body?.message)
+        const account = (code ? { ...values, code } : values) as {
+          name: string
+          email: string
+          password: string
+          code: string
+        }
+        try {
+          return onSignIn(await cms.session.makeFirst(account))
+        } catch (error) {
+          const report = reportOf(error)
+          const field = report?.fields.code as { isValid?: boolean; messages: Array<string> } | undefined
+          // The form has no code field when the link brought the code
+          if (code && field?.isValid === false) return { problem: field.messages[0] }
+          if (report) return { report }
+          if (error instanceof SorloError && error.status === 409) return onClosed()
+          throw error
+        }
       }}
     />
   )
@@ -250,11 +215,17 @@ export function JoinPage({ token, onSignIn }: { token: string; onSignIn: (user: 
       working='Joining…'
       failure="Couldn't join. Try again in a moment."
       onSend={async (values) => {
-        const { status, body } = await post('/session/invite', { ...values, token })
-        if (status === 200) return onSignIn(body.data)
-        if (status === 422) return { report: body }
-        if (status === 404 || status === 409) return { problem: body.message }
-        throw new Error(body?.message)
+        try {
+          return onSignIn(
+            await cms.session.join({ ...values, token } as { token: string; name: string; password: string }),
+          )
+        } catch (error) {
+          const report = reportOf(error)
+          if (report) return { report }
+          if (error instanceof SorloError && (error.status === 404 || error.status === 409))
+            return { problem: error.message }
+          throw error
+        }
       }}
     />
   )
@@ -274,18 +245,23 @@ export function ForgotPage() {
       notice={sent}
       after={<CardLink href='#/'>Back to sign in</CardLink>}
       onSend={async (values) => {
-        const { status, body } = await post('/session/forgot', values)
-        if (status === 202) return setSent(<Notice tone='success'>{body.message}</Notice>)
-        if (status === 404) {
-          return setSent(
-            <Notice tone='warning'>
-              This site doesn't send email, so ask someone who can sign in to make you a reset link on their Users page.
-            </Notice>,
-          )
+        try {
+          const { message } = await cms.session.forgot(values as { email: string })
+          return setSent(<Notice tone='success'>{message}</Notice>)
+        } catch (error) {
+          if (error instanceof SorloError && error.status === 404) {
+            return setSent(
+              <Notice tone='warning'>
+                This site doesn't send email, so ask someone who can sign in to make you a reset link on their Users
+                page.
+              </Notice>,
+            )
+          }
+          const report = reportOf(error)
+          if (report) return { report }
+          if (error instanceof SorloError && error.status === 429) return { problem: error.message }
+          throw error
         }
-        if (status === 422) return { report: body }
-        if (status === 429) return { problem: body.message }
-        throw new Error(body?.message)
       }}
     />
   )
@@ -302,14 +278,16 @@ export function ResetPage({ token, onSignIn }: { token: string; onSignIn: (user:
       failure="Couldn't save your password. Try again in a moment."
       after={<CardLink href='#/forgot'>Ask for a new link</CardLink>}
       onSend={async (values) => {
-        const { status, body } = await post('/session/reset', { ...values, token })
-        if (status === 200) {
+        try {
+          const user = await cms.session.reset({ ...values, token } as { token: string; password: string })
           resetDone = true
-          return onSignIn(body.data)
+          return onSignIn(user)
+        } catch (error) {
+          const report = reportOf(error)
+          if (report) return { report }
+          if (error instanceof SorloError && error.status === 404) return { problem: error.message }
+          throw error
         }
-        if (status === 422) return { report: body }
-        if (status === 404) return { problem: body.message }
-        throw new Error(body?.message)
       }}
     />
   )
@@ -324,10 +302,10 @@ export function UserList({ me }: { me: string }) {
 
   const load = useCallback(
     () =>
-      Promise.all([api('GET', '/users'), api('GET', '/invites')])
+      Promise.all([cms.people.list(), cms.invites.list()])
         .then(([users, invites]) => {
-          setPeople(users.body.data)
-          setInvites(invites.body.data)
+          setPeople(users)
+          setInvites(invites)
         })
         .catch((error) => setError(errorMessage(error))),
     [],
@@ -337,7 +315,7 @@ export function UserList({ me }: { me: string }) {
   // Its row goes, so focus goes to the page's heading
   const deleteInvite = async (invite: Invite) => {
     try {
-      await api('DELETE', `/invites/${invite.id}`)
+      await cms.invites.delete(invite.id)
       toast(`Deleted the invite for ${invite.email}`)
       focusHeading()
       await load()
@@ -474,8 +452,9 @@ export function RemovedUsers() {
   const [error, setError] = useState('')
 
   useEffect(() => {
-    api('GET', '/users?removed=true')
-      .then(({ body }) => setPeople(body.data))
+    cms.people
+      .list({ removed: true })
+      .then(setPeople)
       .catch((error) => setError(errorMessage(error)))
   }, [])
 
@@ -537,8 +516,9 @@ export function InvitePage({ query, mail }: { query: string; mail: boolean }) {
   const [round, setRound] = useState(0)
 
   useEffect(() => {
-    api('GET', '/users?removed=true')
-      .then(({ body }) => setRemoved(body.data))
+    cms.people
+      .list({ removed: true })
+      .then(setRemoved)
       .catch(() => {})
   }, [])
   const restores = removed.find((person) => person.email === String(values.email ?? '').toLowerCase())
@@ -554,14 +534,12 @@ export function InvitePage({ query, mail }: { query: string; mail: boolean }) {
     if (!form.current?.validate().isValid) return setProblem(await focusInvalid(area.current, 'sent'))
     setBusy(true)
     try {
-      const { status, body } = await api('POST', '/invites', values)
-      if (status === 422) {
-        form.current.applyReport(body)
-        return setProblem(await focusInvalid(area.current, 'sent'))
-      }
-      setInvite(body.data)
+      setInvite(await cms.invites.create(values as { email: string }))
     } catch (error) {
-      setProblem(errorMessage(error))
+      const report = reportOf(error)
+      if (!report) return setProblem(errorMessage(error))
+      form.current.applyReport(report)
+      setProblem(await focusInvalid(area.current, 'sent'))
     } finally {
       setBusy(false)
     }
@@ -642,8 +620,9 @@ export function UserPage({ id, me, mcp }: { id: string; me: string; mcp: boolean
   const toast = useToast()
 
   useEffect(() => {
-    api('GET', `/users/${id}`)
-      .then(({ body }) => setPerson(body.data))
+    cms.people
+      .get(id)
+      .then(setPerson)
       .catch((error) => setError(errorMessage(error)))
   }, [id])
 
@@ -664,8 +643,7 @@ export function UserPage({ id, me, mcp }: { id: string; me: string; mcp: boolean
 
   const makeLink = () =>
     act('reset', async () => {
-      const { body } = await api('POST', `/users/${id}/reset`)
-      setReset(body.data)
+      setReset(await cms.people.reset(id))
     })
 
   // It asks before anything starts, saying what a removal does, with the keys they made and the invites they sent from
@@ -676,9 +654,9 @@ export function UserPage({ id, me, mcp }: { id: string; me: string; mcp: boolean
     let invites: Array<Invite> = []
     // Without them, the question says less
     try {
-      const [keyList, inviteList] = await Promise.all([api('GET', '/keys'), api('GET', '/invites')])
-      keys = keyList.body.data.filter((key: { createdBy: { id: string } | null }) => key.createdBy?.id === person.id)
-      invites = inviteList.body.data.filter((invite: Invite) => invite.invitedBy?.id === person.id)
+      const [keyList, inviteList] = await Promise.all([cms.keys.list(), cms.invites.list()])
+      keys = keyList.filter((key) => key.createdBy?.id === person.id)
+      invites = inviteList.filter((invite) => invite.invitedBy?.id === person.id)
     } catch {}
     const waiting = invites.length
       ? ` ${invites.length === 1 ? "The invite they sent that's still waiting is" : `The ${invites.length} invites they sent that are still waiting are`} deleted.`
@@ -704,7 +682,7 @@ export function UserPage({ id, me, mcp }: { id: string; me: string; mcp: boolean
     })
     if (!sure) return
     act('remove', async () => {
-      await api('POST', `/users/${id}/remove`)
+      await cms.people.remove(id)
       toast(`Removed ${person.name}`)
       location.hash = '#/users'
     })
@@ -834,8 +812,9 @@ export function AccountPage({ onUser, mcp }: { onUser: (user: SignedIn) => void;
     setValues({ name: loaded.name, email: loaded.email })
   }
   useEffect(() => {
-    api('GET', '/account')
-      .then(({ body }) => show(body.data))
+    cms.account
+      .get()
+      .then(show)
       .catch((error) => setError(errorMessage(error)))
   }, [])
 
@@ -858,20 +837,23 @@ export function AccountPage({ onUser, mcp }: { onUser: (user: SignedIn) => void;
   const save = () =>
     act('save', async () => {
       if (!form.current?.validate().isValid) return setProblem(await focusInvalid(area.current))
-      const { status, body } = await api('PUT', '/account', values)
-      if (status === 422) {
-        form.current.applyReport(body)
-        return setProblem(await focusInvalid(area.current))
+      try {
+        const saved = await cms.account.update(values)
+        show(saved)
+        setRound((round) => round + 1)
+        onUser({ id: saved.id, email: saved.email, name: saved.name })
+        toast(values.newPassword ? 'Saved, and signed you out everywhere else' : 'Saved')
+      } catch (error) {
+        const report = reportOf(error)
+        if (!report) throw error
+        form.current.applyReport(report)
+        setProblem(await focusInvalid(area.current))
       }
-      show(body.data)
-      setRound((round) => round + 1)
-      onUser({ id: body.data.id, email: body.data.email, name: body.data.name })
-      toast(values.newPassword ? 'Saved, and signed you out everywhere else' : 'Saved')
     })
 
   const signOutOthers = () =>
     act('others', async () => {
-      await api('DELETE', '/account/sessions')
+      await cms.account.signOutElsewhere()
       setAccount((account) => account && { ...account, otherSessions: 0 })
       toast('Signed out everywhere else')
     })
