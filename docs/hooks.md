@@ -140,7 +140,7 @@ After hooks run once the write has committed, so a failing one can't undo it. It
 
 ## The sorlo API
 
-`sorlo` is [the SDK](sdk.md), going to the CMS's own API in its process, acting as the person making the change. Its writes take the path every client's do, checks and hooks included, with the same `context`, so they can't stray from the schema either. It replies as the API does, so dates come as strings. `system` is the same, acting as no one, with what the site's own code can do: entries, files and forms.
+`sorlo` is [the SDK](sdk.md), going to the CMS's own API in its process, acting as the person making the change, within what their [roles](roles.md) let them do, or a token's when a token makes it. Its writes take the path every client's do, checks and hooks included, with the same `context`, so they can't stray from the schema either. It replies as the API does, so dates come as strings. `system` is the same, acting as no one, with what the site's own code can do: entries, files and forms.
 
 In a before hook, both read and write inside the write's own transaction. So they see what the write has done so far, such as a new page's parent, and their writes go with that write: they commit when it commits, and they're taken back when it's refused or fails, by this hook, a later one, Sorlo's own checks, or a failing import or migration. Their after hooks run once the write commits. In an after hook, the write has committed, so their writes are writes of their own.
 

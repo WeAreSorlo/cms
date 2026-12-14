@@ -1,4 +1,5 @@
 import type { Config } from '.'
+import { adminRole } from './access'
 import { agentRulesStart, withAgentRules } from './agents'
 import { adminHeaders, createApp } from './app'
 import { createWorker } from './automations'
@@ -18,7 +19,7 @@ import { Refused, exportContent, importContent, summary } from './transfer'
 import { type ContentType, loadSchema } from './types'
 import { firstAccount } from './users'
 import type { FieldSchema } from '@sorlo/forms'
-import { Kysely } from 'kysely'
+import { Kysely, SqlBool, sql } from 'kysely'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { type Server, createServer } from 'node:http'
 import { resolve } from 'node:path'
@@ -150,8 +151,9 @@ const commands: Record<string, Command> = {
         console.log(`Imported ${summary(moved)} from ${folder.replace(/\/+$/, '')}/.`)
       }),
   },
-  'make:user': { description: 'Create an admin user', run: makeUser },
+  'make:user': { description: 'Create a user with the Admin role', run: makeUser },
   'user:password': { description: "Set someone's password, signing them out everywhere", run: setPassword },
+  'user:role': { description: "Set someone's roles, such as admin, by name", run: setRoles },
   'make:api-key': {
     description: 'Create a key for the delivery API, and with --preview, --types or --submit, one that can do more',
     run: makeApiKey,
@@ -521,11 +523,59 @@ async function makeUser(db: Kysely<Database>) {
     return
   }
 
-  await db
-    .insertInto('users')
-    .values({ id: uuidv7(), name: values.name, email, password_hash: await hashPassword(values.password) })
+  const passwordHash = await hashPassword(values.password)
+  await db.transaction().execute(async (trx) => {
+    const id = uuidv7()
+    await trx.insertInto('users').values({ id, name: values.name, email, password_hash: passwordHash }).execute()
+    await trx.insertInto('user_roles').values({ user_id: id, role_id: adminRole }).execute()
+  })
+  console.log(`Created ${email}, an Admin, who can now sign in at /admin/.`)
+}
+
+// The way back in for a site whose Admins are gone, or for someone's roles from a script. Roles go by name, ignoring
+// case, and the admin's subset rule doesn't apply, since whoever runs this has the database.
+async function setRoles(db: Kysely<Database>, [given = '', ...names]: Array<string>) {
+  const email = given.trim().toLowerCase()
+  const user = email
+    ? await db.selectFrom('users').select(['id', 'removed_at']).where('email', '=', email).executeTakeFirst()
+    : undefined
+  if (!user || user.removed_at || !names.length) {
+    console.error(
+      !email || !names.length
+        ? 'Give the email of the account and the roles, as in sorlo user:role ada@example.com admin editor.'
+        : user
+          ? `${email} was removed. Invite them again from the admin's Users page.`
+          : `${email} has no account.`,
+    )
+    process.exitCode = 1
+    return
+  }
+  const roles = await db
+    .selectFrom('roles')
+    .select(['id', 'name'])
+    .where(sql<SqlBool>`lower(name) = any(${names.map((name) => name.toLowerCase())}::text[])`)
     .execute()
-  console.log(`Created ${email}, who can now sign in at /admin/.`)
+  const unknown = names.filter((name) => !roles.some((role) => role.name.toLowerCase() === name.toLowerCase()))
+  if (unknown.length) {
+    const all = await db
+      .selectFrom('roles')
+      .select('name')
+      .orderBy(sql`lower(name)`)
+      .execute()
+    console.error(
+      `There's no role named ${unknown.join(' or ')}. The roles are ${all.map((role) => role.name).join(', ')}.`,
+    )
+    process.exitCode = 1
+    return
+  }
+  await db.transaction().execute(async (trx) => {
+    await trx.deleteFrom('user_roles').where('user_id', '=', user.id).execute()
+    await trx
+      .insertInto('user_roles')
+      .values(roles.map((role) => ({ user_id: user.id, role_id: role.id })))
+      .execute()
+  })
+  console.log(`${email} now has ${roles.map((role) => role.name).join(' and ')}.`)
 }
 
 // The way back in for a site whose only person forgot their password and that sends no email.

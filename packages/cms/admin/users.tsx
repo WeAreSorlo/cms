@@ -1,8 +1,10 @@
 import {
   accountSchema,
   inviteSchema,
+  invitingSchema,
   joinSchema,
   resetSchema,
+  rolesField,
   setupSchema,
   signInSchema,
   userSchema,
@@ -25,8 +27,8 @@ import {
   useToast,
 } from './ui'
 import Form, { FieldSchema, FormHandle, ValidationReport } from '@sorlo/forms'
-import type { Account, Invite, Person, SignedIn } from '@sorlo/sdk'
-import { KeyRound, LogOut, Trash2, UserMinus, UserPlus, Users } from 'lucide-react'
+import type { Account, Invite, Person, Role, RoleRef, SignedIn } from '@sorlo/sdk'
+import { CircleAlert, KeyRound, LogOut, Trash2, UserMinus, UserPlus, Users } from 'lucide-react'
 import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 // People, how they sign in, and each person's own account
@@ -35,6 +37,33 @@ export type { Invite, Person, SignedIn }
 
 // Such as 3 Nov, 14:02, or Never
 const when = (iso: string | null) => (iso ? shortDate(iso) : 'Never')
+
+// Someone's or an invite's roles, as badges, each opening its page
+const RoleBadges = ({ roles }: { roles: Array<RoleRef> }) =>
+  roles.length ? (
+    <span className='cms-badges'>
+      {roles.map((role) => (
+        <a key={role.id} href={`#/roles/${role.id}`}>
+          <Badge>{role.name}</Badge>
+        </a>
+      ))}
+    </span>
+  ) : (
+    <CellText text='' />
+  )
+
+// The site's roles, for the fields that give them, or a problem loading them
+function useRoles() {
+  const [roles, setRoles] = useState<Array<Role>>()
+  const [problem, setProblem] = useState('')
+  useEffect(() => {
+    cms.roles
+      .list()
+      .then(setRoles)
+      .catch((error) => setProblem(errorMessage(error)))
+  }, [])
+  return { roles, problem }
+}
 
 // Set by a reset link's page as it signs someone in, for their account page to say what changed
 let resetDone = false
@@ -342,7 +371,7 @@ export function UserList({ me }: { me: string }) {
           </a>
         }
       />
-      <p>Everyone here can sign in to the admin and change anything in it, since there are no roles yet.</p>
+      <p>Everyone here can sign in to the admin, and their roles say what they can do in it.</p>
       {error && <Notice tone='danger'>{error}</Notice>}
       {!people && !error && <Loading />}
       {people && <PeopleTable people={people} me={me} />}
@@ -365,6 +394,7 @@ export function PeopleTable({ people, me }: { people: Array<Person>; me: string 
           <tr>
             <th>Name</th>
             <th>Email</th>
+            <th>Roles</th>
             <th>Last active</th>
             <th>Joined</th>
           </tr>
@@ -383,6 +413,9 @@ export function PeopleTable({ people, me }: { people: Array<Person>; me: string 
                 )}
               </td>
               <td>{person.email}</td>
+              <td>
+                <RoleBadges roles={person.roles} />
+              </td>
               <td>{when(person.lastActiveAt)}</td>
               <td>{shortDate(person.createdAt, false)}</td>
             </tr>
@@ -401,6 +434,7 @@ export function InvitesTable({ invites, onDelete }: { invites: Array<Invite>; on
         <thead>
           <tr>
             <th>Email</th>
+            <th>Roles</th>
             <th>Invited by</th>
             <th>Expires</th>
             <th>
@@ -414,6 +448,9 @@ export function InvitesTable({ invites, onDelete }: { invites: Array<Invite>; on
               <td>
                 {invite.email}
                 {invite.restores && <div className='cms-muted'>Brings back {invite.restores.name}</div>}
+              </td>
+              <td>
+                <RoleBadges roles={invite.roles} />
               </td>
               <td>
                 <CellText text={invite.invitedBy?.name ?? ''} />
@@ -506,8 +543,9 @@ export function InvitePage({ query, mail }: { query: string; mail: boolean }) {
   const form = useRef<FormHandle>(null)
   // Around the form, for finding the field that stops it
   const area = useRef<HTMLDivElement>(null)
-  const [shown, setShown] = useState(() => ({ email: new URLSearchParams(query).get('email') ?? '' }))
+  const [shown, setShown] = useState(() => ({ email: new URLSearchParams(query).get('email') ?? '', roles: [] }))
   const [values, setValues] = useState<Record<string, any>>(shown)
+  const { roles, problem: unloaded } = useRoles()
   const [removed, setRemoved] = useState<Array<Person>>([])
   const [invite, setInvite] = useState<Invite>()
   const [problem, setProblem] = useState('')
@@ -534,7 +572,7 @@ export function InvitePage({ query, mail }: { query: string; mail: boolean }) {
     if (!form.current?.validate().isValid) return setProblem(await focusInvalid(area.current, 'sent'))
     setBusy(true)
     try {
-      setInvite(await cms.invites.create(values as { email: string }))
+      setInvite(await cms.invites.create(values as { email: string; roles: Array<string> }))
     } catch (error) {
       const report = reportOf(error)
       if (!report) return setProblem(errorMessage(error))
@@ -547,8 +585,8 @@ export function InvitePage({ query, mail }: { query: string; mail: boolean }) {
 
   const again = () => {
     setInvite(undefined)
-    setShown({ email: '' })
-    setValues({ email: '' })
+    setShown({ email: '', roles: [] })
+    setValues({ email: '', roles: [] })
     setRound(round + 1)
   }
 
@@ -577,9 +615,13 @@ export function InvitePage({ query, mail }: { query: string; mail: boolean }) {
               ? `We'll email them a link to choose their name and password, and show it here to copy too. ${lasts}`
               : `You'll get a link to send them, to choose their name and password. ${lasts}`}
           </p>
-          <div ref={area}>
-            <Form key={round} ref={form} schema={inviteSchema} values={shown} onValuesChange={setValues} />
-          </div>
+          {unloaded && <Notice tone='danger'>{unloaded}</Notice>}
+          {!roles && !unloaded && <Loading />}
+          {roles && (
+            <div ref={area}>
+              <Form key={round} ref={form} schema={invitingSchema(roles)} values={shown} onValuesChange={setValues} />
+            </div>
+          )}
         </>
       )}
       {bringsBack && (
@@ -737,11 +779,64 @@ export function UserPage({ id, me, mcp }: { id: string; me: string; mcp: boolean
         )}
       </dl>
       {removed && <p>They can't sign in. Inviting their address again brings their account back.</p>}
+      {!removed && <PersonRoles person={person} onSaved={setPerson} />}
 
       {person.id !== me && (
         <PersonPanel person={person} busy={busy} problem={problem} onReset={makeLink} onRemove={remove} />
       )}
     </div>
+  )
+}
+
+// Someone's roles, which Save roles replaces, within what you can do yourself, as the server checks
+function PersonRoles({ person, onSaved }: { person: Person; onSaved: (person: Person) => void }) {
+  const { roles, problem: unloaded } = useRoles()
+  const form = useRef<FormHandle>(null)
+  // Around the form, for finding the field that stops it
+  const area = useRef<HTMLDivElement>(null)
+  const [shown] = useState(() => ({ roles: person.roles.map((role) => role.id) }))
+  const [values, setValues] = useState<Record<string, any>>(shown)
+  const [problem, setProblem] = useState('')
+  const [busy, setBusy] = useState(false)
+  const toast = useToast()
+
+  // The button stays enabled while it works, so it keeps focus, and a second press is ignored here instead
+  const save = async () => {
+    if (busy) return
+    setProblem('')
+    if (!form.current?.validate().isValid) return setProblem(await focusInvalid(area.current))
+    setBusy(true)
+    try {
+      onSaved(await cms.people.setRoles(person.id, values.roles))
+      toast(`Saved ${person.name}'s roles`)
+    } catch (error) {
+      const report = reportOf(error)
+      if (!report) return setProblem(errorMessage(error))
+      form.current.applyReport(report)
+      setProblem(await focusInvalid(area.current))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (unloaded) return <Notice tone='danger'>{unloaded}</Notice>
+  if (!roles) return <Loading />
+  return (
+    <section>
+      <div ref={area}>
+        <Form ref={form} schema={[rolesField(roles)]} values={shown} onValuesChange={setValues} />
+      </div>
+      <div className='actions'>
+        <button type='button' className='sorlo-button' aria-busy={busy} onClick={save}>
+          {busy ? 'Saving…' : 'Save roles'}
+        </button>
+        {problem && (
+          <p className='cms-problem' role='alert'>
+            <CircleAlert /> {problem}
+          </p>
+        )}
+      </div>
+    </section>
   )
 }
 

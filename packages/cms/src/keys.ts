@@ -1,8 +1,10 @@
-import type { ApiEnv } from './access'
+import { type ApiEnv, keyActions } from './access'
 import { inputs, pickValues, validateServerValues } from './core'
 import { Database, isUuid, uuidv7 } from './db'
 import { hashToken } from './passwords'
+import { checkWithin } from './roles'
 import { apiKeySchema, apiKeyScopes } from './schemas'
+import type { ContentType } from './types'
 import { maker } from './users'
 import { Context, Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
@@ -24,10 +26,19 @@ async function makeKey(db: Kysely<Database>, name: string, scopes: Array<string>
 export const createApiKey = async (db: Kysely<Database>, name: string, scopes: Array<string> = []) =>
   (await makeKey(db, name, scopes, null)).token
 
-// The admin's API keys page, where anyone signed in manages keys. A key's token is in the reply that makes it, and no
+// The admin's API keys page, where people whose roles let them manage keys. A key's token is in the reply that makes it, and no
 // other, since only its hash is stored. Revoking a key deletes it, so it's refused from then on.
-export function keyRoutes(db: Kysely<Database>) {
+export function keyRoutes(db: Kysely<Database>, types: Map<string, ContentType>) {
   const app = new Hono<ApiEnv>()
+
+  // A key reads every type, so only someone who can read them all, and with Preview their drafts, makes or changes one
+  const checkKey = (c: Context<ApiEnv>, scopes: Array<string>) =>
+    checkWithin(
+      c,
+      { allowed: keyActions(scopes) },
+      types,
+      "A key reads every type's entries and files, and with Preview their drafts, so you can only make or change one that reads no more than you can.",
+    )
 
   // Every key, or the one with an ID, as the routes reply them, with the user who made each, or null for the CLI
   const keys = async (id?: string) => {
@@ -78,6 +89,7 @@ export function keyRoutes(db: Kysely<Database>) {
   app.post('/keys', async (c) => {
     const { report, key } = await read(c)
     if (!key) return c.json(report, 422)
+    checkKey(c, key.scopes)
     // Keys outlive their maker's removal, but someone being removed can't make another meanwhile
     const made = await db
       .transaction()
@@ -87,9 +99,11 @@ export function keyRoutes(db: Kysely<Database>) {
   })
 
   app.put('/keys/:id', async (c) => {
-    const { id } = await find(c.req.param('id'))
+    const { id, scopes } = await find(c.req.param('id'))
+    checkKey(c, scopes)
     const { report, key } = await read(c)
     if (!key) return c.json(report, 422)
+    checkKey(c, key.scopes)
     await db.updateTable('api_keys').set(key).where('id', '=', id).execute()
     return c.json({ data: await find(id) })
   })

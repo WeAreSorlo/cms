@@ -17,6 +17,9 @@ import type {
   PersonRef,
   PersonalToken,
   ReceivedSubmission,
+  Role,
+  RoleAction,
+  Session,
   SharedGroup,
   SignedIn,
   TypeMigration,
@@ -28,6 +31,15 @@ import type {
 } from './records'
 
 export type * from './records'
+
+// A role's name, description and grants, as it's made and changed. Each action brings what it needs, so update brings
+// read, and so do the areas, such as media.upload bringing media.read.
+export interface RoleChanges {
+  name: string
+  description?: string
+  types?: Array<{ type: string; actions: Array<RoleAction> }>
+  areas?: Array<string>
+}
 
 // An entry as the API returns it. The file `npx sorlo types pull` writes narrows it for each content type.
 export interface Entry {
@@ -898,12 +910,24 @@ export function createClient<Preview extends boolean = false, Types extends obje
       // A reset link to pass on, which works once
       reset: (person: string): Promise<{ link: string; expiresAt: string }> =>
         data('POST', `/v1/users/${id(person)}/reset`),
+      // Replaces their roles with these, by id
+      setRoles: (person: string, roles: Array<string>): Promise<Person> =>
+        data('PUT', `/v1/users/${id(person)}/roles`, { roles }),
+    },
+
+    roles: {
+      list: (): Promise<Array<Role>> => data('GET', '/v1/roles'),
+      get: (role: string): Promise<Role> => data('GET', `/v1/roles/${id(role)}`),
+      create: (role: RoleChanges): Promise<Role> => data('POST', '/v1/roles', role),
+      update: (role: string, changes: RoleChanges): Promise<Role> => data('PUT', `/v1/roles/${id(role)}`, changes),
+      // Takes it from everyone who has it
+      delete: async (role: string) => void (await request('DELETE', `/v1/roles/${id(role)}`)),
     },
 
     invites: {
       list: (): Promise<Array<Invite>> => data('GET', '/v1/invites'),
       // Its link is in this reply alone
-      create: (invite: { email: string }): Promise<Invite> => data('POST', '/v1/invites', invite),
+      create: (invite: { email: string; roles: Array<string> }): Promise<Invite> => data('POST', '/v1/invites', invite),
       delete: async (invite: string) => void (await request('DELETE', `/v1/invites/${id(invite)}`)),
     },
 
@@ -945,7 +969,7 @@ export function createClient<Preview extends boolean = false, Types extends obje
 
     // Signing in to the admin, in a browser on the CMS's address, whose session is a cookie
     session: {
-      get: (): Promise<SignedIn> => data('GET', '/v1/session'),
+      get: (): Promise<Session> => data('GET', '/v1/session'),
       signIn: (credentials: { email: string; password: string }): Promise<SignedIn> =>
         data('POST', '/v1/session', credentials),
       signOut: async () => void (await request('DELETE', '/v1/session')),

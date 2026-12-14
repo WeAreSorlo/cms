@@ -2,14 +2,14 @@
 
 Sorlo has one API, under `/v1`, for every client: a site's frontend, the admin, AI clients over [MCP](mcp.md), and the CMS's own assistant. What a request can do depends on the credential it sends, not on which routes it calls:
 
-| Credential                              | Sent as                         | Acts as                | Can                                                                                                                                                                                                                                   |
-| --------------------------------------- | ------------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A session, from signing in to the admin | The `sorlo_session` cookie      | The person             | Everything, until roles exist                                                                                                                                                                                                         |
-| A [personal token](mcp.md#tokens)       | `Authorization: Bearer <token>` | The person who made it | Read content as its maker, drafts included, and with its permissions save drafts, upload files and publish, files' details included. Never unpublish, archive, delete, reorder pages, name versions or manage keys, people and tokens |
-| An [API key](#api-keys)                 | `Authorization: Bearer <key>`   | No one                 | Read live entries and media, and with its permissions drafts, the types and unlimited submissions                                                                                                                                     |
-| Nothing                                 |                                 | No one                 | Sign in, read a form and submit it                                                                                                                                                                                                    |
+| Credential                              | Sent as                         | Acts as                | Can                                                                                                                                                                                                                                                |
+| --------------------------------------- | ------------------------------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A session, from signing in to the admin | The `sorlo_session` cookie      | The person             | What their [roles](roles.md) let them                                                                                                                                                                                                              |
+| A [personal token](mcp.md#tokens)       | `Authorization: Bearer <token>` | The person who made it | Within its maker's roles, read content, drafts included, and with its permissions save drafts, upload files and publish, files' details included. Never unpublish, archive, delete, reorder pages, name versions or manage keys, people and tokens |
+| An [API key](#api-keys)                 | `Authorization: Bearer <key>`   | No one                 | Read live entries and media, and with its permissions drafts, the types and unlimited submissions                                                                                                                                                  |
+| Nothing                                 |                                 | No one                 | Sign in, read a form and submit it                                                                                                                                                                                                                 |
 
-A route a credential can't use replies 403 with a `{ message }` saying why, and one that needs a credential replies 401 without one. Personal tokens work while [`mcp`](mcp.md) is on.
+A route a credential can't use replies 403 with a `{ message }` saying why, such as "Your roles don't let you publish Blog posts.", and one that needs a credential replies 401 without one. Personal tokens work while [`mcp`](mcp.md) is on.
 
 Who made and changed things is for people: `createdBy` and `updatedBy` on entries, media, forms and automations, each as `{ id, name }`, or null for no one, and each entry's version history, which names who saved and published it, come to a session or a token, and never to an API key, a preview key included.
 
@@ -21,7 +21,7 @@ The [SDK](sdk.md) makes the same requests, typed with types pulled from the CMS.
 
 ## API keys
 
-The API takes a key, sent as `Authorization: Bearer <key>`. Make one on the admin's API keys page, which anyone signed in can use, under `sorlo start` too, or with `sorlo make:api-key`. Every key reads live entries and media, and its permissions, which the API calls `scopes`, add to that:
+The API takes a key, sent as `Authorization: Bearer <key>`. Make one on the admin's API keys page, for people whose roles give it and who can read every type, under `sorlo start` too, or with `sorlo make:api-key`. Every key reads live entries and media, and its permissions, which the API calls `scopes`, add to that:
 
 | Permission | Flag        | What it adds                                                                                                               |
 | ---------- | ----------- | -------------------------------------------------------------------------------------------------------------------------- |
@@ -62,7 +62,7 @@ Lists take these query parameters, with `where` and `order` in JSON:
 
 | Parameter         | What it holds                                                                                                                                                                                                                                                                                                     |
 | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `where`           | Groups of conditions, where any group matches when all its conditions do: `[[{"field":"values.featured","op":"=","value":true}],[{"field":"values.title","op":"contains","value":"release","ignoreCase":true}]]`                                                                                                                        |
+| `where`           | Groups of conditions, where any group matches when all its conditions do: `[[{"field":"values.featured","op":"=","value":true}],[{"field":"values.title","op":"contains","value":"release","ignoreCase":true}]]`                                                                                                  |
 | `order`           | Fields and their directions, in order: `{"values.published_at":"desc"}`. Without it, entries come in the order they were made                                                                                                                                                                                     |
 | `page`, `perPage` | The page from 1, and from 1 to `delivery.maxPerPage` entries a page, 15 if not given                                                                                                                                                                                                                              |
 | `status`          | `published`, the default, or `draft` to read drafts, with the editor's fields: `status`, `version`, `publishedVersion` and `archivedAt`, and for a session or a token, `createdBy` and `updatedBy`. `draft` needs a preview key, a token or a session, and replies 403 for other keys. Every entry route takes it |
@@ -96,13 +96,13 @@ export default defineConfig({
 })
 ```
 
-| Setting      | What it holds                                                                                                                                                 |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `depth`      | The levels of links `with` resolves when a request doesn't send `depth`, 2 if not given                                                                       |
-| `maxDepth`   | The most levels a request can ask for, and the most links a filter's path goes through, 5 if not given                                                        |
-| `maxLinks`   | The most linked entries and files one reply can hold, 2,000 if not given. `Infinity` lifts it                                                                 |
+| Setting      | What it holds                                                                                                                                                   |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `depth`      | The levels of links `with` resolves when a request doesn't send `depth`, 2 if not given                                                                         |
+| `maxDepth`   | The most levels a request can ask for, and the most links a filter's path goes through, 5 if not given                                                          |
+| `maxLinks`   | The most linked entries and files one reply can hold, 2,000 if not given. `Infinity` lifts it                                                                   |
 | `maxPerPage` | The most entries, files, submissions or runs a page of a list holds, 100 if not given. `maxLinks` still caps a page with `with`, so big pages can't multiply it |
-| `origins`    | The sites whose JavaScript can read the API with a key or token, through CORS. Any site can if not given                                                      |
+| `origins`    | The sites whose JavaScript can read the API with a key or token, through CORS. Any site can if not given                                                        |
 
 ## Replies
 

@@ -10,6 +10,7 @@ import {
 } from './api'
 import { AssistantContext, useAssistantState } from './chat'
 import { MigrationsContext, ShellMigrationsNotice, useMigrations } from './migrations'
+import { usePermissions } from './permissions'
 import { Confirmer, DisplaySettings, PanelSlot, Toaster, TypeIcon } from './ui'
 import {
   Blocks,
@@ -25,6 +26,7 @@ import {
   Menu,
   Plug,
   Search,
+  ShieldCheck,
   Sparkles,
   Users,
   Workflow,
@@ -255,6 +257,7 @@ export function Shell({
   children: ReactNode
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
+  const { has, on } = usePermissions()
   const accountMenu = useId()
   const [accountOpen, setAccountOpen] = useState(false)
   const [panelSlot, setPanelSlot] = useState<HTMLDivElement | null>(null)
@@ -329,26 +332,33 @@ export function Shell({
     update()
   }, [path])
 
+  // The pages the person's roles open, the types whose drafts they can read, which the admin's lists show
   const groups = [
-    [{ section: 'search', label: '' }, ...(ai ? [{ section: 'chat', label: 'Assistant', icon: <Sparkles /> }] : [])],
-    [...types.values()].map((type) => ({
-      section: `types/${type.name}`,
-      label: type.label,
-      icon: <TypeIcon name={type.icon} />,
-    })),
     [
-      { section: 'media', label: 'Media', icon: <Images /> },
-      { section: 'forms', label: 'Forms', icon: <ClipboardList /> },
-      { section: 'automations', label: 'Automations', icon: <Workflow /> },
+      { section: 'search', label: '' },
+      ...(ai && has('chats') ? [{ section: 'chat', label: 'Assistant', icon: <Sparkles /> }] : []),
+    ],
+    [...types.values()]
+      .filter((type) => on(type.name, 'read'))
+      .map((type) => ({
+        section: `types/${type.name}`,
+        label: type.label,
+        icon: <TypeIcon name={type.icon} />,
+      })),
+    [
+      ...(has('media.read') ? [{ section: 'media', label: 'Media', icon: <Images /> }] : []),
+      ...(has('forms.read') ? [{ section: 'forms', label: 'Forms', icon: <ClipboardList /> }] : []),
+      ...(has('automations') ? [{ section: 'automations', label: 'Automations', icon: <Workflow /> }] : []),
     ],
     [
       { section: 'schema', label: 'Content types', icon: <Blocks /> },
       { section: 'groups', label: 'Shared groups', icon: <Component /> },
-      { section: 'migrations', label: 'Migrations', icon: <DatabaseZap /> },
-      { section: 'keys', label: 'API keys', icon: <KeyRound /> },
-      { section: 'users', label: 'Users', icon: <Users /> },
+      ...(has('migrations') ? [{ section: 'migrations', label: 'Migrations', icon: <DatabaseZap /> }] : []),
+      ...(has('keys') ? [{ section: 'keys', label: 'API keys', icon: <KeyRound /> }] : []),
+      ...(has('people') ? [{ section: 'users', label: 'Users', icon: <Users /> }] : []),
+      ...(has('people') || has('roles') ? [{ section: 'roles', label: 'Roles', icon: <ShieldCheck /> }] : []),
     ],
-  ]
+  ].filter((items) => items.length)
 
   return (
     <LucideProvider size={16}>

@@ -5,6 +5,7 @@ import { useBeside } from './chat'
 import { toJson } from './compare'
 import { iconInput, useInputs } from './fields'
 import { MakeShared, TypeGroups, UseShared } from './groups'
+import { readOnly, useSchemaLock } from './permissions'
 import { Badge, EmptyState, Notice, PageHeader, Panel, TypeIcon, focusInvalid, useConfirm, useToast } from './ui'
 import Form, { FieldSchema, FormHandle } from '@sorlo/forms'
 import { Blocks, Plus, Trash2 } from 'lucide-react'
@@ -15,7 +16,7 @@ const fieldsSchema: Array<FieldSchema> = [{ name: 'fields', label: 'Fields', typ
 
 const settingsInputs = { icon: iconInput }
 
-const readOnly = 'Content types can only be changed in development, with sorlo dev. Their changes ship through git.'
+const devOnly = 'Content types can only be changed in development, with sorlo dev. Their changes ship through git.'
 
 // What a save said, kept for the page it moves to when a type is created or renamed
 let flash: { message: string; migration?: boolean; notes: Array<string> } | undefined
@@ -43,7 +44,9 @@ const asFile = (settings: Record<string, any>, fields: Array<FieldSchema>) =>
   })
 
 // Every content type, each opening in the type editor
-export function TypeList({ types, editable }: { types: Map<string, ContentType>; editable: boolean }) {
+export function TypeList({ types, editable: inDev }: { types: Map<string, ContentType>; editable: boolean }) {
+  const lock = useSchemaLock(inDev, devOnly)
+  const editable = !lock
   const newType = editable && (
     <a className='sorlo-button sorlo-button--primary' href='#/schema/new'>
       <Plus /> New content type
@@ -54,7 +57,7 @@ export function TypeList({ types, editable }: { types: Map<string, ContentType>;
     <>
       <PageHeader title='Content types' />
       <Panel label='Content types' actions={newType} />
-      {!editable && <Notice>{readOnly}</Notice>}
+      {lock && <Notice>{lock}</Notice>}
       {types.size === 0 ? (
         <EmptyState icon={<Blocks />} action={newType}>
           {editable ? 'No content types yet.' : 'No content types yet. Add one to schema/types to get started.'}
@@ -102,7 +105,7 @@ export function TypeList({ types, editable }: { types: Map<string, ContentType>;
 // there loads it again.
 export function TypeEditor({
   type,
-  editable,
+  editable: inDev,
   onSaved,
 }: {
   type?: ContentType
@@ -110,6 +113,8 @@ export function TypeEditor({
   // Loads the types again, replying them
   onSaved: () => Promise<Map<string, ContentType>>
 }) {
+  const lock = useSchemaLock(inDev, devOnly)
+  const editable = !lock
   const settingsForm = useRef<FormHandle>(null)
   const fieldsForm = useRef<FormHandle>(null)
   // Around both forms, for finding the fields that stop a save
@@ -128,7 +133,9 @@ export function TypeEditor({
   const [making, setMaking] = useState<FieldSchema>()
   const [using, setUsing] = useState<FieldSchema>()
   const [swapped, setSwapped] = useState<string>()
-  const schema = useMemo(() => typeSchema(fields), [fields])
+  // Read only, as under sorlo start, for someone whose roles don't let them change types
+  const schema = useMemo(() => readOnly(typeSchema(fields), !editable), [fields, editable])
+  const builder = useMemo(() => readOnly(fieldsSchema, !editable), [editable])
   // Taken once, by the page the save moved to, since the editor it left renders again before it goes
   const [result, setResult] = useState(() => {
     const saved = flash
@@ -301,7 +308,7 @@ export function TypeEditor({
       <fieldset ref={forms} className='cms-lock' disabled={locked}>
         {failed && <Notice tone='danger'>{failed}</Notice>}
         {held && <Notice>Loading the assistant's change to this type…</Notice>}
-        {!editable && <Notice>{readOnly}</Notice>}
+        {lock && <Notice>{lock}</Notice>}
         {result && (
           <Notice tone='success'>
             {result.message}
@@ -323,7 +330,7 @@ export function TypeEditor({
         <Form ref={settingsForm} schema={schema} inputs={settingsInputs} values={shown} onValuesChange={setSettings} />
         <Form
           ref={fieldsForm}
-          schema={fieldsSchema}
+          schema={builder}
           inputs={inputs}
           values={shownFields}
           onValuesChange={(next) => changeFields(next.fields)}

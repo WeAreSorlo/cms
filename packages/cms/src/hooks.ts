@@ -1,4 +1,5 @@
 import type { Plugin } from '.'
+import type { Grants } from './access'
 import type { Cms } from './client'
 import type { Database } from './db'
 import type { AdminSubmission } from './forms'
@@ -289,6 +290,8 @@ export function siteHooks({ plugins = [], ...site }: HookSettings = {}): SiteHoo
 // Who a write acts as, where it came from, and the context its hooks share
 export interface Run {
   user: HookUser | null
+  // What the person can do, which their sorlo keeps to
+  as?: Grants
   source: HookSource
   // The CMS's address as the request saw it, for files' URLs
   origin?: string

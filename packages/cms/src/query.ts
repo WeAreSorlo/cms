@@ -123,6 +123,8 @@ export interface Queries {
   types: Map<string, ContentType>
   maxDepth: number
   maxPerPage: number
+  // Whether the request may read a type's entries, live or drafts, which links reach only where it may
+  readable?: (type: string, draft: boolean) => boolean
 }
 
 // What filters and sorts can name: properties, with their columns and the values they hold, and for entries, the
@@ -248,7 +250,15 @@ function linkedSubject(subject: Subject, schema: FieldSchema, path: string, fiel
   const link = { prefix: `l${depth}_`, depth, via: `${named(subject, path)}.` }
   if (schema.type === 'media') return { ...mediaSubject, ...link }
   const ids: Array<string> = schema.options?.types ?? []
-  const types = [...queries.types.values()].filter((type) => !ids.length || ids.includes(type.id))
+  const linkable = [...queries.types.values()].filter((type) => !ids.length || ids.includes(type.id))
+  const { readable = () => true } = queries
+  const types = linkable.filter((type) => readable(type.name, !!subject.draft))
+  if (linkable.length && !types.length) {
+    const labels = linkable.map((type) => type.label).join(' or ')
+    throw new HTTPException(403, {
+      message: `Your roles don't let you read ${labels}, which ${named(subject, path)} links to.`,
+    })
+  }
   return { properties: entryProperties, types, queries, draft: subject.draft, ...link }
 }
 
@@ -455,12 +465,14 @@ function linkedRows({ prefix = '', types, draft }: Subject) {
     return sql`(select ${columns('media', names)} from media) as ${sql.ref(prefix.slice(0, -1))}`
   }
   const names = ['id', 'slug', 'uri', 'parent_id', 'position', 'values', 'created_at', 'updated_at']
+  // Only the types the link takes that the request may read
+  const of = (table: string) => sql`${sql.ref(`${table}.type`)} = any(${types.map((type) => type.name)}::text[])`
   return draft
     ? sql`(select ${columns('entries', names)}, ${columns('live', ['published_at'])} from entries
         left join published_entries as live on live.id = entries.id
-        where entries.archived_at is null) as ${sql.ref(prefix.slice(0, -1))}`
-    : sql`(select ${columns('published_entries', [...names, 'published_at'])} from published_entries)
-        as ${sql.ref(prefix.slice(0, -1))}`
+        where entries.archived_at is null and ${of('entries')}) as ${sql.ref(prefix.slice(0, -1))}`
+    : sql`(select ${columns('published_entries', [...names, 'published_at'])} from published_entries
+        where ${of('published_entries')}) as ${sql.ref(prefix.slice(0, -1))}`
 }
 
 // What a sort or a condition reads: a column, a field's jsonb value, or through a link that holds one, what the linked

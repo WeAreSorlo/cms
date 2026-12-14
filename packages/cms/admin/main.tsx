@@ -19,6 +19,8 @@ import { GroupEditor, GroupList } from './groups'
 import { KeyEditor, KeyList, KeyPage } from './keys'
 import { MediaLibrary } from './media'
 import { MigrationsPage } from './migrations'
+import { type Permissions, PermissionsContext } from './permissions'
+import { RoleEditor, RoleList, RolePage } from './roles'
 import { SearchPage } from './search'
 import { Shell } from './shell'
 import './theme.scss'
@@ -55,7 +57,7 @@ const ChatPage = lazy(() => import('./assistant').then((module) => ({ default: m
 
 // The page for the URL's hash, such as #/types/blog, #/types/blog/bulk/<id>,<id>, #/entries/<id>,
 // #/entries/<id>/versions/<number>, #/media, #/forms/<id>/inbox, #/automations/<id>/runs, #/migrations, #/keys/<id>,
-// #/users/<id>, #/account, #/account/tokens/<id> with MCP on, #/chat?id=<id> with the assistant on, #/search?q=lamp, or
+// #/users/<id>, #/roles/<id>, #/account, #/account/tokens/<id> with MCP on, #/chat?id=<id> with the assistant on, #/search?q=lamp, or
 // #/schema/blog and #/groups/seo in the type editor. A list's search and filters follow its path, as in
 // #/types/blog?search=lamp.
 function Page({
@@ -130,6 +132,9 @@ function Page({
   if (section === 'keys' && name === 'new') return <KeyEditor key='new' />
   if (section === 'keys' && name) return <KeyPage key={name} id={name} />
   if (section === 'keys') return <KeyList />
+  if (section === 'roles' && name === 'new') return <RoleEditor key='new' />
+  if (section === 'roles' && name) return <RolePage key={name} id={name} />
+  if (section === 'roles') return <RoleList />
   if (section === 'users' && name === 'invite') return <InvitePage key={query} query={query} mail={mail} />
   if (section === 'users' && name === 'removed') return <RemovedUsers />
   if (section === 'users' && name) return <UserPage key={name} id={name} me={me} mcp={!!mcp} />
@@ -170,6 +175,8 @@ function App() {
   const [mail, setMail] = useState(false)
   // The types whose editor has a Preview button
   const [previews, setPreviews] = useState<Array<string>>([])
+  // What the person's roles let them do, loaded with the types, since it's by type
+  const [permissions, setPermissions] = useState<Permissions>()
 
   // The one copy of the URL's hash, so the shell and the page see each change in the same render
   const [hash, setHash] = useState(location.hash)
@@ -203,7 +210,8 @@ function App() {
 
   // Loaded again after each change in the type editor or through the assistant, with the shared groups
   const reloadTypes = useCallback(async () => {
-    const body = await cms.types.list()
+    const [body, session] = await Promise.all([cms.types.list(), cms.session.get()])
+    setPermissions(session.permissions)
     const loaded = new Map<string, ContentType>(body.data.map((type: ContentType) => [type.name, type]))
     setTypes(loaded)
     setGroups(new Map(body.groups.map((group: SharedGroup) => [group.name, group])))
@@ -253,38 +261,40 @@ function App() {
 
   // Around the shell too, since the assistant in its column shows proposed changes by the types' fields
   return (
-    <TypesContext.Provider value={types}>
-      <GroupsContext.Provider value={groups}>
-        <PreviewsContext.Provider value={previews}>
-          <RichTextPickers>
-            <Shell
-              hash={hash}
-              types={types}
-              user={user}
-              editable={editable}
-              mcp={!!mcp}
-              ai={ai}
-              onSignOut={signOut}
-              onTypes={reloadTypes}
-              arriving={arriving}
-            >
-              <Page
+    <PermissionsContext.Provider value={permissions!}>
+      <TypesContext.Provider value={types}>
+        <GroupsContext.Provider value={groups}>
+          <PreviewsContext.Provider value={previews}>
+            <RichTextPickers>
+              <Shell
                 hash={hash}
                 types={types}
-                groups={groups}
+                user={user}
                 editable={editable}
-                mcp={mcp}
+                mcp={!!mcp}
                 ai={ai}
-                mail={mail}
-                me={user.id}
-                reloadTypes={reloadTypes}
-                onUser={setUser}
-              />
-            </Shell>
-          </RichTextPickers>
-        </PreviewsContext.Provider>
-      </GroupsContext.Provider>
-    </TypesContext.Provider>
+                onSignOut={signOut}
+                onTypes={reloadTypes}
+                arriving={arriving}
+              >
+                <Page
+                  hash={hash}
+                  types={types}
+                  groups={groups}
+                  editable={editable}
+                  mcp={mcp}
+                  ai={ai}
+                  mail={mail}
+                  me={user.id}
+                  reloadTypes={reloadTypes}
+                  onUser={setUser}
+                />
+              </Shell>
+            </RichTextPickers>
+          </PreviewsContext.Provider>
+        </GroupsContext.Provider>
+      </TypesContext.Provider>
+    </PermissionsContext.Provider>
   )
 }
 

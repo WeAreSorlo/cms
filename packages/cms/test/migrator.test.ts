@@ -110,6 +110,9 @@ test('refuses to roll back a migration whose file is gone', async () => {
   await expect(rollback(db, {})).rejects.toThrow("Can't roll back 2026_01_01_a, its file is missing")
 })
 
+// The migration adding roles, which the tests of the migrations before it stop short of
+const roles = '2026_12_14_000030_add_roles'
+
 test("the CMS's own migrations run forward and back", async () => {
   const migrations = await loadMigrations(migrationsDir)
   expect(Object.keys(migrations)).toEqual([
@@ -143,6 +146,7 @@ test("the CMS's own migrations run forward and back", async () => {
     '2026_11_03_000027_add_people',
     '2026_11_03_000028_add_reset_makers',
     '2026_11_12_000029_add_neutral_chat_parts',
+    '2026_12_14_000030_add_roles',
   ])
 
   await migrate(db, migrations)
@@ -166,8 +170,10 @@ test("the CMS's own migrations run forward and back", async () => {
     'proposals',
     'published_entries',
     'rebuilds',
+    'roles',
     'sessions',
     'submissions',
+    'user_roles',
     'users',
   ])
 
@@ -423,7 +429,7 @@ test('the migrations for managing people roll back, leaving someone removed unab
   const people = '2026_11_03_000027_add_people'
   const makers = '2026_11_03_000028_add_reset_makers'
   await migrate(db, Object.fromEntries(Object.entries(migrations).filter(([name]) => name < people)))
-  await migrate(db, migrations)
+  await migrate(db, Object.fromEntries(Object.entries(migrations).filter(([name]) => name < roles)))
 
   const id = uuidv7()
   const removed = { removed_at: new Date(), password_hash: '' }
@@ -557,7 +563,7 @@ test("the migration to the CMS's own parts converts every chat's messages from t
     } as never)
     .execute()
 
-  await migrate(db, migrations)
+  await migrate(db, Object.fromEntries(Object.entries(migrations).filter(([name]) => name < roles)))
   const contents = async () =>
     (await db.selectFrom('chat_messages').select('content').orderBy('position').execute()).map((row) => row.content)
   const image = { type: 'image', data: 'aGk=', mimeType: 'image/jpeg' }
@@ -584,4 +590,37 @@ test("the migration to the CMS's own parts converts every chat's messages from t
   expect(await contents()).toEqual(blocks.map((message) => message.content))
   const columns = (await db.introspection.getTables()).find((table) => table.name === 'proposals')?.columns
   expect(columns?.map((column) => column.name)).toContain('tool_use_id')
+})
+
+test('the migration adding roles makes everyone there an Admin, and the invites waiting give Admin, and rolls back', async () => {
+  const migrations = await loadMigrations(migrationsDir)
+  await migrate(db, Object.fromEntries(Object.entries(migrations).filter(([name]) => name < roles)))
+  const [ada, sam] = [uuidv7(), uuidv7()]
+  await db
+    .insertInto('users')
+    .values([
+      { id: ada, name: 'Ada', email: 'ada@example.com', password_hash: 'x' },
+      { id: sam, name: 'Sam', email: 'sam@example.com', password_hash: '', removed_at: new Date() },
+    ])
+    .execute()
+  await db
+    .insertInto('invites')
+    .values({ id: uuidv7(), email: 'jo@example.com', token_hash: 'x', expires_at: new Date() } as never)
+    .execute()
+
+  await migrate(db, migrations)
+  expect(await db.selectFrom('user_roles').select(['user_id', 'role_id']).execute()).toEqual([
+    { user_id: ada, role_id: 'rol_admin' },
+  ])
+  expect(await db.selectFrom('invites').select('role_ids').execute()).toEqual([{ role_ids: ['rol_admin'] }])
+  expect((await db.selectFrom('roles').select('name').orderBy('name').execute()).map((row) => row.name)).toEqual([
+    'Admin',
+    'Contributor',
+    'Editor',
+  ])
+
+  expect(await rollback(db, migrations)).toEqual([roles])
+  const names = (await db.introspection.getTables()).map((table) => table.name)
+  expect(names).not.toContain('roles')
+  expect(names).not.toContain('user_roles')
 })

@@ -3,6 +3,7 @@ import { formSchema } from '../src/schemas'
 import { cms, date, errorMessage, messageLines, reportOf, usePageView } from './api'
 import { FormAutomations } from './automations'
 import { useBeside } from './chat'
+import { readOnly, usePermissions } from './permissions'
 import {
   Badge,
   EmptyState,
@@ -30,7 +31,7 @@ import {
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 
 // The builder is a form of its own, as in the type editor, offering every one of core's inputs
@@ -52,7 +53,7 @@ export function FormList() {
       .catch((error) => setError(errorMessage(error)))
   }, [])
 
-  const newForm = (
+  const newForm = usePermissions().has('forms.create') && (
     <a className='sorlo-button sorlo-button--primary' href='#/forms/new'>
       <Plus /> New form
     </a>
@@ -106,6 +107,12 @@ export function FormList() {
 // Create or change a form: its settings, and its fields in core's schema builder. Changing the fields saves a new
 // version, which submissions from then on are checked against. A saved form shows the HTML that embeds it.
 export function FormEditor({ form: loaded }: { form?: FormRecord }) {
+  // Its forms are read only, and its buttons gone, for someone whose roles don't let them
+  const { has } = usePermissions()
+  const saves = has(loaded ? 'forms.update' : 'forms.create')
+  const opens = has('forms.open')
+  const settingsSchema = useMemo(() => readOnly(formSchema, !saves), [saves])
+  const builderSchema = useMemo(() => readOnly(fieldsSchema, !saves), [saves])
   const settingsForm = useRef<FormHandle>(null)
   const fieldsForm = useRef<FormHandle>(null)
   // Around both forms, for finding the fields that stop a save
@@ -224,10 +231,11 @@ export function FormEditor({ form: loaded }: { form?: FormRecord }) {
           starts closed.
         </Notice>
       )}
+      {!saves && <Notice>Your roles let you see forms, not change them.</Notice>}
       <div ref={forms} onKeyDown={() => (interacted.current = true)} onPointerDown={() => (interacted.current = true)}>
         <Form
           ref={settingsForm}
-          schema={formSchema}
+          schema={settingsSchema}
           values={shown}
           onValuesChange={(next) => {
             setSettings(next)
@@ -236,7 +244,7 @@ export function FormEditor({ form: loaded }: { form?: FormRecord }) {
         />
         <Form
           ref={fieldsForm}
-          schema={fieldsSchema}
+          schema={builderSchema}
           values={shownFields}
           onValuesChange={(next) => {
             setFields(next.fields ?? [])
@@ -250,16 +258,18 @@ export function FormEditor({ form: loaded }: { form?: FormRecord }) {
         problem={problem}
         actions={
           <>
-            <button
-              ref={form?.open === false ? undefined : primary}
-              type='button'
-              className={`sorlo-button${form?.open === false ? '' : ' sorlo-button--primary'}`}
-              aria-busy={busy === 'save'}
-              onClick={save}
-            >
-              {busy === 'save' ? 'Saving…' : 'Save'}
-            </button>
-            {form?.open === false && (
+            {saves && (
+              <button
+                ref={form?.open === false ? undefined : primary}
+                type='button'
+                className={`sorlo-button${form?.open === false ? '' : ' sorlo-button--primary'}`}
+                aria-busy={busy === 'save'}
+                onClick={save}
+              >
+                {busy === 'save' ? 'Saving…' : 'Save'}
+              </button>
+            )}
+            {form?.open === false && opens && (
               <button
                 ref={primary}
                 type='button'
@@ -270,7 +280,7 @@ export function FormEditor({ form: loaded }: { form?: FormRecord }) {
                 {busy === 'open' ? 'Opening…' : 'Open form'}
               </button>
             )}
-            {form && (
+            {form && has('submissions.read') && (
               <a className='sorlo-button' href={`#/forms/${form.id}/inbox`}>
                 <InboxIcon /> Inbox
               </a>
@@ -278,7 +288,8 @@ export function FormEditor({ form: loaded }: { form?: FormRecord }) {
           </>
         }
         footer={
-          form?.open && (
+          form?.open &&
+          opens && (
             <button type='button' className='sorlo-button' aria-busy={busy === 'close'} onClick={() => setOpen(false)}>
               {busy === 'close' ? 'Closing…' : 'Close form'}
             </button>
@@ -308,7 +319,7 @@ export function FormEditor({ form: loaded }: { form?: FormRecord }) {
         </section>
       )}
 
-      {form && (
+      {form && has('automations') && (
         <div className='cms-section'>
           <FormAutomations formId={form.id} />
         </div>
@@ -349,6 +360,8 @@ const done = { archive: 'Archived', restore: 'Restored', spam: 'Marked as spam',
 // A form's inbox, spam or archive, newest first, with the submission that's open beside the list when there's room. A
 // submission opens with the fields of the version it was checked against.
 export function Inbox({ id, view }: { id: string; view: View }) {
+  // Archiving, restoring and marking spam, each only for someone whose roles let them
+  const { has } = usePermissions()
   const [form, setForm] = useState<FormRecord>()
   usePageView(form ? { page: { form: form.id }, label: form.label } : null)
   const [list, setList] = useState<{ data: Array<Submission>; pagination: Pagination }>()
@@ -424,7 +437,7 @@ export function Inbox({ id, view }: { id: string; view: View }) {
         actions={
           form && (
             <a className='sorlo-button' href={`#/forms/${id}`}>
-              <Pencil /> Edit the form
+              <Pencil /> {has('forms.update') ? 'Edit the form' : 'See the form'}
             </a>
           )
         }
@@ -511,25 +524,26 @@ export function Inbox({ id, view }: { id: string; view: View }) {
                   </div>
                 </dl>
                 <div className='actions'>
-                  {view === 'inbox' && (
+                  {view === 'inbox' && has('submissions.archive') && (
                     <button type='button' className='sorlo-button' onClick={() => act('archive')}>
                       <Archive /> Archive
                     </button>
                   )}
-                  {view === 'archive' && (
+                  {view === 'archive' && has('submissions.archive') && (
                     <button type='button' className='sorlo-button' onClick={() => act('restore')}>
                       <ArchiveRestore /> Restore
                     </button>
                   )}
-                  {open.spam ? (
-                    <button type='button' className='sorlo-button' onClick={() => act('not-spam')}>
-                      <ShieldCheck /> Not spam
-                    </button>
-                  ) : (
-                    <button type='button' className='sorlo-button' onClick={() => act('spam')}>
-                      <ShieldAlert /> Mark as spam
-                    </button>
-                  )}
+                  {has('submissions.update') &&
+                    (open.spam ? (
+                      <button type='button' className='sorlo-button' onClick={() => act('not-spam')}>
+                        <ShieldCheck /> Not spam
+                      </button>
+                    ) : (
+                      <button type='button' className='sorlo-button' onClick={() => act('spam')}>
+                        <ShieldAlert /> Mark as spam
+                      </button>
+                    ))}
                 </div>
               </>
             ) : (

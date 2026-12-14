@@ -5,7 +5,7 @@ import { migrate, rollback } from '../src/migrator'
 import { hashToken } from '../src/passwords'
 import type { ContentType } from '../src/types'
 import { db } from './database'
-import { blog, setUp, types } from './fixtures'
+import { blog, giveRoles, setUp, types } from './fixtures'
 import { sql } from 'kysely'
 import { afterAll, beforeAll, expect, test } from 'vitest'
 
@@ -19,6 +19,7 @@ beforeAll(async () => {
     .insertInto('users')
     .values({ id: bob.id, name: 'Bob', email: 'bob@example.com', password_hash: '' })
     .execute()
+  await giveRoles(bob.id)
   await db
     .insertInto('sessions')
     .values({

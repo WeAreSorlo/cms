@@ -97,6 +97,8 @@ export const sameMedia = (current: MediaChange, before: MediaChange, after: Medi
 export interface ApplyOptions {
   publish?: boolean
   cms: Cms
+  // Whether the person's roles let them change content types, which Apply writes through the type editor itself
+  typeEditor?: boolean
 }
 
 // An entry as the SDK reads it, as the proposals' checks read a row
@@ -378,10 +380,11 @@ export function proposals(
   // Writes a type's file as the person, through the type editor's own save, in its turn, then the content migration for
   // the change, which a developer runs, never Apply. Types have no drafts, so applying publishes nothing. What it
   // changes must still be as it was proposed, on disk too, since someone may have edited its file by hand since.
-  const applyType = async (row: ProposalRow): Promise<Done> => {
+  const applyType = async (row: ProposalRow, typeEditor: boolean): Promise<Done> => {
     if (!editor) {
       throw new HTTPException(403, { message: 'Content types can only be changed in development, with sorlo dev.' })
     }
+    if (!typeEditor) throw new HTTPException(403, { message: "Your roles don't let you change content types." })
     return editor.queued(async () => {
       const after = row.after as ContentType
       const current = [...types.values()].find((type) => type.id === after.id)
@@ -420,7 +423,7 @@ export function proposals(
   const tryApply = async (
     row: ProposalRow,
     user: string,
-    { publish = false, cms }: ApplyOptions,
+    { publish = false, cms, typeEditor = false }: ApplyOptions,
   ): Promise<Partial<Omit<Result, 'id'>>> => {
     const refused = (report: ValidationReport) => ({
       status: 422,
@@ -435,7 +438,7 @@ export function proposals(
           : row.kind === 'media'
             ? await applyMedia(row, cms)
             : row.kind === 'type'
-              ? await applyType(row)
+              ? await applyType(row, typeEditor)
               : await applyEntry(row, publish, cms)
       if ('report' in done) {
         await release(row.id)

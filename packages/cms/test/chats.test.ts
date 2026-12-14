@@ -6,7 +6,7 @@ import { hashToken } from '../src/passwords'
 import { tools } from '../src/tools'
 import type { ContentType } from '../src/types'
 import { db } from './database'
-import { blog, setUp, types } from './fixtures'
+import { blog, giveRoles, setUp, types } from './fixtures'
 import { serve } from '@hono/node-server'
 import { FSDriver } from 'flydrive/drivers/fs'
 import { mkdtemp } from 'node:fs/promises'
@@ -42,6 +42,7 @@ beforeAll(async () => {
     .insertInto('users')
     .values({ id: bob.id, name: 'Bob', email: 'bob@example.com', password_hash: '' })
     .execute()
+  await giveRoles(bob.id)
   await db
     .insertInto('sessions')
     .values({

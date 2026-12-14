@@ -1,5 +1,5 @@
 import type { Storage, VersionOptions } from '.'
-import { type ApiEnv, origin } from './access'
+import { type ApiEnv, may, origin, personGrants } from './access'
 import { AiMessage, AiPart, AiProvider, isAiError } from './ai'
 import { inProcess } from './client'
 import type { ContentMigrationFile } from './content'
@@ -10,6 +10,7 @@ import { imageOf, toAdminMedia } from './media'
 import { Proposal, proposals } from './proposals'
 import { type Queries, StatusRow, listEntries, mediaFiles, parseQuery, withStatus } from './query'
 import { serverInputs } from './relations'
+import { checkWithin } from './roles'
 import { chatSendSchema, chatTitleSchema, maxNamed } from './schemas'
 import { Tool, ToolContext, ToolReply, callTool, maxReply, tools } from './tools'
 import type { TypeSaver } from './typeEditor'
@@ -353,8 +354,12 @@ export function chatRoutes(
 ) {
   const app = new Hono<ApiEnv>()
   const changes = proposals(db, types, migrations, versions, editor)
-  const offered = offeredTools(!!editor)
-  const specs = offered.map(specOf)
+  // The type tools only for people whose roles let them change types, so each of the two lists caches
+  const editing = offeredTools(true)
+  const reading = offeredTools(false)
+  const specsOf = { editing: editing.map(specOf), reading: reading.map(specOf) }
+  // The type editor, as in sorlo dev, for someone whose roles let them change types
+  const editorFor = (c: Context<ApiEnv>) => (may(c.var.principal, 'typeEditor') ? editor : undefined)
   const drive = storage && new DriveManager(storage)
 
   const own = async (c: Context<ApiEnv>) => {
@@ -371,8 +376,9 @@ export function chatRoutes(
     return chat
   }
 
-  // A chat its person reads and writes in, which anyone signed in can also read once a version links to it, so an
-  // audit can open the conversation behind a change
+  // A chat its person reads and writes in, which others who can use the assistant can also read once a version links to
+  // it, so an audit can open the conversation behind a change. It holds whatever its person could read, so only those
+  // who can do as much do.
   const readable = async (c: Context<ApiEnv>) => {
     const id = c.req.param('id')
     const chat =
@@ -389,6 +395,10 @@ export function chatRoutes(
       (chat.user_id === c.var.user.id ||
         (await db.selectFrom('entry_versions').select('entry_id').where('chat_id', '=', chat.id).executeTakeFirst()))
     if (!chat || !linked) throw new HTTPException(404)
+    if (chat.user_id !== c.var.user.id) {
+      const theirs = await personGrants(db, chat.user_id, types)
+      checkWithin(c, theirs, types, 'You can only read the chat of someone who can do no more than you can.')
+    }
     return chat
   }
 
@@ -531,7 +541,9 @@ export function chatRoutes(
     send: (event: string, data: unknown) => void,
     signal: AbortSignal,
   ): Promise<ReplyNotice | undefined> => {
-    const system = systemPrompt(types, !!editor)
+    const system = systemPrompt(types, !!context.editor)
+    const offered = context.editor ? editing : reading
+    const specs = context.editor ? specsOf.editing : specsOf.reading
     for (let round = 1; round <= maxRounds; round++) {
       // Such as a client that left before the reply began, which it isn't billed for
       if (signal.aborted) return notices.stopped
@@ -667,6 +679,7 @@ export function chatRoutes(
     return c.json({
       data: await changes.apply(chat.id, ids, c.var.user.id, {
         publish,
+        typeEditor: may(c.var.principal, 'typeEditor'),
         // As the person, linked to the chat, so the site's hooks see the assistant as the source
         cms: inProcess(
           api,
@@ -782,8 +795,9 @@ export function chatRoutes(
       types,
       migrations,
       user: c.var.user,
+      grants: c.var.principal,
       versions,
-      editor,
+      editor: editorFor(c),
     }
     return streamSSE(c, async (stream) => {
       const stop = new AbortController()

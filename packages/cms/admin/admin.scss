@@ -2711,3 +2711,82 @@ a.sorlo-button {
     left: var(--sorlo-size-4);
   }
 }
+
+// A role's tables: types, or the media library and forms, by actions, each column with a box for the whole column
+.cms-role-table {
+  th,
+  td {
+    text-align: center;
+  }
+
+  thead th {
+    vertical-align: bottom;
+
+    span {
+      display: block;
+      margin-bottom: var(--sorlo-size-1);
+    }
+  }
+
+  tbody th {
+    text-align: left;
+    font-weight: normal;
+    color: inherit;
+    font-size: var(--cms-text-sm);
+    line-height: var(--cms-leading-sm);
+  }
+
+  // Every type, whose row covers types added later
+  .cms-role-table__every {
+    background: var(--cms-subtle);
+  }
+}
+
+.cms-role-table__row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sorlo-size-2);
+}
+
+.cms-role-table__note {
+  display: block;
+  font-size: var(--cms-text-xs);
+  line-height: var(--cms-leading-xs);
+  color: var(--cms-muted);
+}
+
+.cms-role-table__dash {
+  color: var(--cms-muted);
+}
+
+// Reset, which gives a type back to Every type
+.cms-role-table__reset {
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-decoration: underline;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+// A type that follows Every type, whose boxes show its ticks paler
+.cms-role__inherited {
+  opacity: 0.45;
+}
+
+// The rest of the admin's areas, each on or off
+.cms-role-settings {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+  gap: var(--sorlo-size-2) var(--sorlo-size-4);
+  margin: var(--sorlo-size-4) 0 0;
+  padding: 0;
+  list-style: none;
+
+  label {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sorlo-size-2);
+  }
+}

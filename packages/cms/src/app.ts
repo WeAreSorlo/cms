@@ -9,7 +9,7 @@ import type {
   VersionOptions,
   WebhookOptions,
 } from '.'
-import { type ApiEnv, allow, bearerOf, can, principals } from './access'
+import { type ApiEnv, allow, bearerOf, can, permissionsOf, principals } from './access'
 import { webhookNetworks } from './actions'
 import type { AiProvider } from './ai'
 import { automationRoutes } from './automations'
@@ -23,6 +23,7 @@ import { keyRoutes } from './keys'
 import { mcpRoutes, tokenRoutes } from './mcp'
 import { mediaRoutes } from './media'
 import { hashToken } from './passwords'
+import { roleRoutes } from './roles'
 import { migrationRoutes } from './runMigrations'
 import { connectHooks, hookRuntime } from './sorlo'
 import { EditorDirs, typeRoutes, typeSaver } from './typeEditor'
@@ -186,7 +187,7 @@ export function createApp(
   )
 
   // Who each request acts as, from its personal token, API key or session cookie
-  const resolving = principals(db, { tokens: !!mcp, publish })
+  const resolving = principals(db, { tokens: !!mcp, publish, types })
   app.use('/v1/*', resolving)
   app.use('/mcp', resolving)
 
@@ -225,10 +226,20 @@ export function createApp(
   // Sign in, make the first account, join with an invite, and ask for and use a reset link, which need no session
   app.route('/v1', sessionRoutes(db, people))
 
-  // The signed-in person
+  // The signed-in person, with their roles and what those let them do
   app.get('/v1/session', async (c) => {
-    if (c.var.principal.kind !== 'session') return c.json({ message: 'Unauthenticated.' }, 401)
-    return c.json({ data: c.var.user })
+    const { principal } = c.var
+    if (principal.kind !== 'session') return c.json({ message: 'Unauthenticated.' }, 401)
+    const roles = await db
+      .selectFrom('user_roles')
+      .innerJoin('roles', 'roles.id', 'user_roles.role_id')
+      .select(['roles.id', 'roles.name'])
+      .where('user_roles.user_id', '=', principal.user!.id)
+      .orderBy(sql`lower(roles.name)`)
+      .execute()
+      // Before the migration adding roles, everyone could do everything
+      .catch((error) => (error?.code === '42P01' ? [] : Promise.reject(error)))
+    return c.json({ data: { ...c.var.user, roles, permissions: permissionsOf(principal, types) } })
   })
 
   // Sign out
@@ -275,8 +286,9 @@ export function createApp(
   app.route('/v1', publicFormRoutes(forms, trusted, hooks))
   app.route('/v1', formRoutes(hooks))
   app.route('/v1', automationRoutes(db, types))
-  app.route('/v1', keyRoutes(db))
-  app.route('/v1', userRoutes(db, people))
+  app.route('/v1', keyRoutes(db, types))
+  app.route('/v1', userRoutes(db, types, people))
+  app.route('/v1', roleRoutes(db, types))
   app.route('/', mediaRoutes(storage, media, hooks, webhookNetworks(webhooks?.allowNetworks)))
 
   // AI clients work with the site's content as a person, with a token that person made

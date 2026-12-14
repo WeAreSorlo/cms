@@ -205,7 +205,7 @@ interface Run {
   finishedAt: Date | null
 }
 
-// The admin's Migrations page: every migration, which anyone signed in can list under sorlo start too, and in sorlo dev,
+// The admin's Migrations page: every migration, which anyone whose roles give migrations can list under sorlo start too, and in sorlo dev,
 // where runnable is true, Run and Check entries. One run goes at a time, in the background, which the page follows.
 export function migrationRoutes(
   db: Kysely<Database>,
@@ -241,7 +241,7 @@ export function migrationRoutes(
   cms.catch(() => {})
   const cmsMigrations = () => cms
 
-  // Paths in a loader's messages are the site's own, which anyone signed in can read under sorlo start too, so they
+  // Paths in a loader's messages are the site's own, which anyone whose roles give migrations can read under sorlo start too, so they
   // name files from the site's folder, such as migrations/2026_11_02_181947_blog.ts
   const site = dir && dirname(dir)
   // The folder as given and as the disk names it, such as /private/tmp for /tmp on macOS

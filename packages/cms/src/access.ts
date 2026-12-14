@@ -2,6 +2,8 @@ import { Database } from './db'
 import { type HookSource, type Run, type SiteHooks, Write } from './hooks'
 import { hashToken } from './passwords'
 import type { Queries } from './query'
+import { type RoleAction, areaActions, roleActions } from './roleFields'
+import type { ContentType } from './types'
 import { markActive, sessionCookie } from './users'
 import { Context, MiddlewareHandler } from 'hono'
 import { getCookie } from 'hono/cookie'
@@ -11,7 +13,7 @@ import { Kysely, sql } from 'kysely'
 // Who a request acts as, and what it may do. Every route asks can() rather than which credential came, so the admin,
 // sites, AI clients and the CMS's own code share one API.
 
-// What a route asks permission for. Roles will grant these to people, for every type or named ones.
+// What a route asks permission for. Roles grant these to people, the entries' for every type or named ones.
 export const actions = [
   // Live copies of entries
   'entries.read',
@@ -29,17 +31,23 @@ export const actions = [
   'media.update',
   'media.delete',
   'forms.read',
-  'forms.write',
+  'forms.create',
+  'forms.update',
   'forms.open',
   // Posting to a form without the rate limit, as a site's own server does for its visitors
   'forms.submit',
-  'submissions',
+  'submissions.read',
+  // Marking them as spam or not
+  'submissions.update',
+  // Archiving and restoring them
+  'submissions.archive',
   // The content types and shared groups, as JSON and as TypeScript
   'types',
   'typeEditor',
   'migrations',
   'automations',
   'people',
+  'roles',
   'keys',
   'tokens',
   'chats',
@@ -47,6 +55,136 @@ export const actions = [
 ] as const
 
 export type Action = (typeof actions)[number]
+
+export type EntryAction = Extract<Action, `entries.${string}`>
+const isEntryAction = (action: Action): action is EntryAction => action.startsWith('entries.')
+const entryActions = actions.filter(isEntryAction)
+
+// The entry actions each of a role's columns grants: Read is live copies and drafts, and Delete archives and deletes
+const granted: Record<RoleAction, Array<EntryAction>> = {
+  create: ['entries.create'],
+  read: ['entries.read', 'entries.drafts'],
+  update: ['entries.update'],
+  delete: ['entries.archive'],
+  publish: ['entries.publish'],
+}
+
+// What a role grants besides entries, as its page lists them
+export const areas = areaActions as Array<Action>
+
+// What everyone signed in can do, whatever their roles: read the types, see who made and changed things, change their
+// own account and tokens, and post to forms without the rate limit
+const alwaysOn: ReadonlyArray<Action> = ['types', 'people.read', 'account', 'tokens', 'forms.submit']
+
+// The CMS's own role, which can do everything, areas it adds later included
+export const adminRole = 'rol_admin'
+
+// What a person's roles let them do to entries: on each of the site's types, by name, and on types it doesn't have
+// yet, which no role names
+export interface Access {
+  types: ReadonlyMap<string, ReadonlySet<EntryAction>>
+  other: ReadonlySet<EntryAction>
+}
+
+// The most a principal can do, and for a person, what they can do to each type. With no access, allowed's entry
+// actions are on every type.
+export interface Grants {
+  allowed: ReadonlySet<Action>
+  access?: Access
+}
+
+export interface RoleGrants {
+  id: string
+  types: Array<{ type: string; actions: Array<string> }>
+  areas: Array<string>
+}
+
+// What a person's roles let them do together: each grant's union. Within one role, a grant on a type replaces its grant
+// on every type, *. Actions and areas the CMS doesn't know, such as ones a newer version took away, are left out.
+export function grantsOf(roles: Array<RoleGrants>, types: Map<string, ContentType>): Grants {
+  if (roles.some((role) => role.id === adminRole)) return { allowed: everything }
+  const allowed = new Set<Action>(alwaysOn)
+  const known = (list: Array<string> = []) =>
+    roleActions.filter((action) => list.includes(action)).flatMap((action) => granted[action])
+  const other = new Set<EntryAction>()
+  const byType = new Map([...types.keys()].map((name) => [name, new Set<EntryAction>()]))
+  for (const role of roles) {
+    for (const area of areas) if (role.areas.includes(area)) allowed.add(area)
+    const every = role.types.find((grant) => grant.type === '*')
+    for (const action of known(every?.actions)) other.add(action)
+    for (const type of types.values()) {
+      const own = role.types.find((grant) => grant.type === type.id) ?? every
+      for (const action of known(own?.actions)) byType.get(type.name)!.add(action)
+    }
+  }
+  for (const set of [other, ...byType.values()]) for (const action of set) allowed.add(action)
+  return { allowed, access: { types: byType, other } }
+}
+
+// The entry actions grants allow on a type, by name, or with null, on a type the site doesn't have yet
+function onType({ allowed, access }: Grants, type: string | null) {
+  const on = access ? (type !== null && access.types.get(type)) || access.other : allowed
+  return entryActions.filter((action) => on.has(action) && allowed.has(action))
+}
+
+// Whether a principal may take an action, on a type when it names one. An entry action without a type asks whether it
+// may on any type, so a read across types then keeps to typesFor's.
+export function may(grants: Grants, action: Action, type?: string) {
+  if (!grants.allowed.has(action)) return false
+  if (type === undefined || !isEntryAction(action)) return true
+  return onType(grants, type).includes(action)
+}
+
+// Whether one principal can do all another can, on every type the site has and every type it may add, which is how far
+// a person can act on other people and give roles, keys and tokens
+export function covers(mine: Grants, theirs: Grants, types: Map<string, ContentType>) {
+  if ([...theirs.allowed].some((action) => !isEntryAction(action) && !mine.allowed.has(action))) return false
+  return [...types.keys(), null].every((type) => {
+    const can = onType(mine, type)
+    return onType(theirs, type).every((action) => can.includes(action))
+  })
+}
+
+// A person's roles, or null before the migration adding roles has run, when everyone could do everything, so people
+// can sign in to run it from the Migrations page
+export async function rolesOf(db: Kysely<Database>, userId: string): Promise<Array<RoleGrants> | null> {
+  try {
+    return await db
+      .selectFrom('user_roles')
+      .innerJoin('roles', 'roles.id', 'user_roles.role_id')
+      .select(['roles.id', 'roles.types', 'roles.areas'])
+      .where('user_roles.user_id', '=', userId)
+      .execute()
+  } catch (error) {
+    if ((error as { code?: string }).code === '42P01') return null
+    throw error
+  }
+}
+
+// What a person can do, from their roles
+export async function personGrants(db: Kysely<Database>, userId: string, types: Map<string, ContentType>) {
+  const roles = await rolesOf(db, userId)
+  return roles ? grantsOf(roles, types) : { allowed: everything }
+}
+
+// What a person can do, as the admin shows and hides its pages and buttons by: whether they're an Admin, the areas
+// their roles give, and what they can do to each type's entries
+export const permissionsOf = (grants: Grants, types: Map<string, ContentType>) => ({
+  admin: !grants.access,
+  areas: areas.filter((area) => grants.allowed.has(area)),
+  types: Object.fromEntries(
+    [...types.keys()].map((name) => [
+      name,
+      roleActions.filter((action) => granted[action].every((each) => may(grants, each, name))),
+    ]),
+  ),
+})
+
+// A token's or a hook's limits within its person's: what both allow
+export const within = (grants: Grants, limit: ReadonlySet<Action>): Grants => ({
+  allowed: new Set([...limit].filter((action) => grants.allowed.has(action))),
+  access: grants.access,
+})
 
 export interface User {
   id: string
@@ -63,6 +201,10 @@ export interface Principal {
   // The token's or key's id
   id?: string
   allowed: ReadonlySet<Action>
+  // What a person's roles let them do to each type, within allowed's entry actions. Without it, those are on every type.
+  access?: Access
+  // A token's own permissions, within which it does what its maker's roles let them
+  limit?: ReadonlySet<Action>
 }
 
 // A request the CMS's own code sends its API in its process, through Hono's app.request, which puts it in the request's
@@ -84,7 +226,7 @@ export type ApiEnv = {
 
 const nothing: Principal = { kind: 'none', user: null, allowed: new Set() }
 
-// Until roles exist, everyone signed in can do everything
+// What an Admin can do, and everyone could before roles
 export const everything: ReadonlySet<Action> = new Set<Action>(actions)
 
 // What the CMS's own code does, as a person or with none, such as the site's hooks: content, files and forms, whose
@@ -102,10 +244,13 @@ export const internal: ReadonlySet<Action> = new Set<Action>([
   'media.update',
   'media.delete',
   'forms.read',
-  'forms.write',
+  'forms.create',
+  'forms.update',
   'forms.open',
   'forms.submit',
-  'submissions',
+  'submissions.read',
+  'submissions.update',
+  'submissions.archive',
   'types',
 ])
 
@@ -130,14 +275,14 @@ export const tokenActions = (scopes: Array<string>, publish: boolean) =>
     'people.read',
     // A new file shows nowhere until an entry that uses it is published
     ...(scopes.includes('drafts')
-      ? (['entries.create', 'entries.update', 'forms.write', 'media.upload'] as const)
+      ? (['entries.create', 'entries.update', 'forms.create', 'forms.update', 'media.upload'] as const)
       : []),
     // A file's details go live at once, as a publish does
     ...(publish && scopes.includes('publish') ? (['entries.publish', 'forms.open', 'media.update'] as const) : []),
   ])
 
-// A key reads what's live, and with its scopes drafts, the types and unlimited submissions
-const keyActions = (scopes: Array<string>) =>
+// A key reads what's live, and with its scopes drafts, the types and unlimited submissions, on every type
+export const keyActions = (scopes: Array<string>) =>
   new Set<Action>([
     'entries.read',
     'media.read',
@@ -189,11 +334,13 @@ export interface PrincipalOptions {
   // Whether personal tokens work, as they do while /mcp is on, and whether they can be given Publish changes
   tokens: boolean
   publish: boolean
+  // The site's types, which roles name by id
+  types: Map<string, ContentType>
 }
 
 // Works out each request's principal: a personal token or an API key in its Authorization header, or else the
 // session cookie. A credential that's wrong counts as none, so a route that needs one replies 401.
-export async function principalOf(db: Kysely<Database>, c: Context, { tokens, publish }: PrincipalOptions) {
+export async function principalOf(db: Kysely<Database>, c: Context, { tokens, publish, types }: PrincipalOptions) {
   const sent = bearerOf(c)
   if (sent?.startsWith('sorlopat_')) {
     if (!tokens) return nothing
@@ -207,7 +354,9 @@ export async function principalOf(db: Kysely<Database>, c: Context, { tokens, pu
     if (!found) return nothing
     await markUsed(db, 'personal_tokens', found.token)
     const { token, scopes, ...user } = found
-    return { kind: 'token', user, id: token, allowed: tokenActions(scopes, publish) } satisfies Principal
+    const limit = tokenActions(scopes, publish)
+    const grants = within(await personGrants(db, user.id, types), limit)
+    return { kind: 'token', user, id: token, ...grants, limit } satisfies Principal
   }
   if (sent) {
     const found = await db
@@ -220,7 +369,8 @@ export async function principalOf(db: Kysely<Database>, c: Context, { tokens, pu
     return { kind: 'key', user: null, id: found.id, allowed: keyActions(found.scopes) } satisfies Principal
   }
   const user = await sessionUser(db, getCookie(c, sessionCookie))
-  return user ? ({ kind: 'session', user, allowed: everything } satisfies Principal) : nothing
+  if (!user) return nothing
+  return { kind: 'session', user, ...(await personGrants(db, user.id, types)) } satisfies Principal
 }
 
 // The CMS's own requests come with their principal
@@ -230,6 +380,9 @@ export const principals =
     const principal = c.env?.sorlo?.principal ?? (await principalOf(db, c, options))
     c.set('principal', principal)
     if (principal.user) c.set('user', principal.user)
+    // Filters and sorts go through links only to entries it can read
+    const readable = (type: string, draft: boolean) => may(principal, draft ? 'entries.drafts' : 'entries.read', type)
+    c.set('queries', { ...c.var.queries, readable })
     await next()
   }
 
@@ -239,19 +392,38 @@ const refusals: Partial<Record<Action, string>> = {
   types: "This key can't pull types. Make one that can with sorlo make:api-key --types.",
 }
 
-// Refuses the request unless its principal may take the action: 401 with no credential, 403 with one that can't
-export function can(c: Context<ApiEnv>, action: Action) {
-  const { kind, allowed } = c.var.principal
-  if (allowed.has(action)) return
+// What a role doesn't let someone do to a type's entries, as refusals say it
+const verbs: Record<EntryAction, string> = {
+  'entries.read': 'read',
+  'entries.drafts': 'read the drafts of',
+  'entries.create': 'make',
+  'entries.update': 'edit',
+  'entries.publish': 'publish',
+  'entries.archive': 'archive',
+}
+
+// Refuses the request unless its principal may take the action, on a type when it names one: 401 with no credential,
+// 403 with one that can't
+export function can(c: Context<ApiEnv>, action: Action, type?: ContentType) {
+  const { principal } = c.var
+  if (may(principal, action, type?.name)) return
+  const { kind, limit } = principal
   if (kind === 'none') throw new HTTPException(401, { message: 'Unauthenticated.' })
+  if (kind === 'key') throw new HTTPException(403, { message: refusals[action] ?? "API keys can't do this." })
+  if (kind === 'token' && !limit?.has(action)) {
+    throw new HTTPException(403, {
+      message: "This token can't do this. Its maker can give it more on the admin's MCP tokens page.",
+    })
+  }
+  const doing = type && isEntryAction(action) ? `${verbs[action]} ${type.label}` : 'do this'
   const message =
-    kind === 'key'
-      ? (refusals[action] ?? "API keys can't do this.")
-      : kind === 'token'
-        ? "This token can't do this. Its maker can give it more on the admin's MCP tokens page."
-        : "You can't do this."
+    kind === 'token' ? `This token's maker's roles don't let them ${doing}.` : `Your roles don't let you ${doing}.`
   throw new HTTPException(403, { message })
 }
+
+// The types whose entries the principal may take an action on, of those given
+export const typesFor = (c: Context<ApiEnv>, action: EntryAction, types: Iterable<ContentType>) =>
+  [...types].filter((type) => may(c.var.principal, action, type.name))
 
 // can() as a route's middleware
 export const allow =
@@ -303,6 +475,7 @@ export const writeOf = (hooks: SiteHooks | undefined, c: Context<ApiEnv>, source
   const run = c.env?.sorlo?.run
   return new Write(hooks, {
     user: c.var.principal.user,
+    as: c.var.principal,
     source: run?.source ?? source ?? sourceOf(c),
     origin: origin(c),
     context: run?.context,

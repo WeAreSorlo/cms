@@ -36,6 +36,7 @@ import {
   whereOf,
 } from './lists'
 import { UsedBy } from './media'
+import { readOnly, usePermissions } from './permissions'
 import {
   Badge,
   EmptyState,
@@ -217,6 +218,8 @@ interface Result {
 // with a search over the title field and a filter over the other fields, in the URL's query. Entries ticked here, as
 // many as the list holds, can be bulk edited a hundred at a time, archived, or in the archive, restored.
 export function EntryList({ type, archived = false, query }: { type: ContentType; archived?: boolean; query: string }) {
+  // What the person's roles let them do to the type's entries, whose buttons show only then
+  const { on } = usePermissions()
   const [rows, setRows] = useState<ReturnType<typeof tree>>()
   const [pagination, setPagination] = useState<Pagination>()
   const [sort, setSort] = useState<{ name: string; direction: 'asc' | 'desc' }>()
@@ -488,7 +491,7 @@ export function EntryList({ type, archived = false, query }: { type: ContentType
       run.total > 100 ? ` ${run.done.toLocaleString()} of ${run.total.toLocaleString()}` : ''
     }…`
 
-  const newEntry = (
+  const newEntry = on(type.name, 'create') && (
     <a className='sorlo-button sorlo-button--primary' href={`#/types/${type.name}/new`}>
       <Plus /> New {singular}
     </a>
@@ -526,7 +529,8 @@ export function EntryList({ type, archived = false, query }: { type: ContentType
         problem={problem}
         actions={
           archived ? (
-            ticked.size > 0 && (
+            ticked.size > 0 &&
+            on(type.name, 'delete') && (
               <button
                 type='button'
                 className='sorlo-button sorlo-button--primary'
@@ -540,7 +544,7 @@ export function EntryList({ type, archived = false, query }: { type: ContentType
             <>
               {newEntry}
               {/* The grid opens the first hundred, and goes through the rest a hundred at a time */}
-              {ticked.size > 0 && (
+              {ticked.size > 0 && on(type.name, 'update') && (
                 <a className='sorlo-button' href={`#/types/${type.name}/bulk/${tickedIds.slice(0, 100).join(',')}`}>
                   <Sheet /> Bulk edit {count(ticked.size, 'entry', 'entries')}
                 </a>
@@ -551,7 +555,7 @@ export function EntryList({ type, archived = false, query }: { type: ContentType
         footer={
           !archived && (
             <>
-              {ticked.size > 0 && (
+              {ticked.size > 0 && on(type.name, 'delete') && (
                 <button
                   type='button'
                   className='sorlo-button sorlo-button--danger'
@@ -759,7 +763,8 @@ export function Versions({
   entry: Entry
   drafts: boolean
   defaultOpen?: boolean
-  onRestore: (version: Version) => void
+  // Restoring is a save, so there's none for someone who can only read
+  onRestore?: (version: Version) => void
 }) {
   const [open, setOpen] = useState(defaultOpen)
   const id = useId()
@@ -790,7 +795,7 @@ export function Versions({
                 </div>
               )}
             </div>
-            {version !== current && !entry.archivedAt && (
+            {version !== current && !entry.archivedAt && onRestore && (
               <span className='cms-row-actions'>
                 <IconButton label={`Restore version ${version.number}`} onClick={() => onRestore(version)}>
                   <RotateCcw />
@@ -819,6 +824,8 @@ export const restoreOnOpen = (entryId: string, version: Version) => (restoreNext
 // versions
 export function EntryEditor({ type, entry: loaded }: { type: ContentType; entry?: Entry }) {
   const form = useRef<FormHandle>(null)
+  // What the person's roles let them do to the type's entries, whose buttons show only then
+  const { on } = usePermissions()
   // The primary button at the top of the panel, Publish, Save or Restore, where focus goes once the button it
   // replaces goes, such as Unpublish, which only a live entry has
   const primaryButton = useRef<HTMLButtonElement>(null)
@@ -1082,6 +1089,13 @@ export function EntryEditor({ type, entry: loaded }: { type: ContentType; entry?
   }
 
   const archived = !!entry?.archivedAt
+  // A new entry needs create, and the rest update, and without drafts, every save publishes
+  const saves = on(type.name, entry ? 'update' : 'create') && (drafts || on(type.name, 'publish'))
+  const publishes = saves && on(type.name, 'publish')
+  const archives = on(type.name, 'delete')
+  // Someone who can only read gets every field read only
+  const fieldsShown = useMemo(() => readOnly(type.fields, !saves), [type.fields, saves])
+  const parentShown = useMemo(() => readOnly(parentSchema, !saves), [parentSchema, saves])
 
   // Opens the saved draft on the site in a new tab, through the CMS, which works out its address as the tab opens
   const previews = useContext(PreviewsContext)
@@ -1103,6 +1117,7 @@ export function EntryEditor({ type, entry: loaded }: { type: ContentType; entry?
 
       <div ref={fields} onKeyDown={() => (interacted.current = true)} onPointerDown={() => (interacted.current = true)}>
         {archived && <Notice tone='warning'>Archived on {date(entry.archivedAt!)}. Restore it to edit it.</Notice>}
+        {!saves && <Notice>Your roles let you read {type.label}, not change them.</Notice>}
         {warned.map((line, index) => (
           <Notice key={index} tone='warning'>
             {line}
@@ -1121,7 +1136,7 @@ export function EntryEditor({ type, entry: loaded }: { type: ContentType; entry?
 
         {hierarchical && (
           <Form
-            schema={parentSchema}
+            schema={parentShown}
             values={shownParent}
             onValuesChange={(next) => {
               setParentId(next.parentId || null)
@@ -1131,7 +1146,7 @@ export function EntryEditor({ type, entry: loaded }: { type: ContentType; entry?
         )}
         <Form
           ref={form}
-          schema={type.fields}
+          schema={fieldsShown}
           inputs={inputs}
           values={shown}
           onValuesChange={(next) => {
@@ -1146,67 +1161,79 @@ export function EntryEditor({ type, entry: loaded }: { type: ContentType; entry?
         problem={problem}
         actions={
           archived ? (
-            <button
-              ref={primaryButton}
-              type='button'
-              className='sorlo-button sorlo-button--primary'
-              aria-busy={busy === 'restore'}
-              onClick={() => archiveOrRestore('restore')}
-            >
-              <ArchiveRestore /> {busy === 'restore' ? 'Restoring…' : 'Restore'}
-            </button>
-          ) : drafts ? (
-            <>
-              {preview}
-              <button type='button' className='sorlo-button' aria-busy={busy === 'save'} onClick={() => save(false)}>
-                {busy === 'save' ? 'Saving…' : 'Save draft'}
-              </button>
+            archives && (
               <button
                 ref={primaryButton}
                 type='button'
                 className='sorlo-button sorlo-button--primary'
-                aria-busy={busy === 'publish'}
-                onClick={() => save(true)}
+                aria-busy={busy === 'restore'}
+                onClick={() => archiveOrRestore('restore')}
               >
-                {busy === 'publish' ? 'Publishing…' : 'Publish'}
+                <ArchiveRestore /> {busy === 'restore' ? 'Restoring…' : 'Restore'}
               </button>
+            )
+          ) : drafts ? (
+            <>
+              {preview}
+              {saves && (
+                <button type='button' className='sorlo-button' aria-busy={busy === 'save'} onClick={() => save(false)}>
+                  {busy === 'save' ? 'Saving…' : 'Save draft'}
+                </button>
+              )}
+              {publishes && (
+                <button
+                  ref={primaryButton}
+                  type='button'
+                  className='sorlo-button sorlo-button--primary'
+                  aria-busy={busy === 'publish'}
+                  onClick={() => save(true)}
+                >
+                  {busy === 'publish' ? 'Publishing…' : 'Publish'}
+                </button>
+              )}
             </>
           ) : (
             <>
               {preview}
-              <button
-                ref={primaryButton}
-                type='button'
-                className='sorlo-button sorlo-button--primary'
-                aria-busy={busy === 'save'}
-                onClick={() => save(false)}
-              >
-                {busy === 'save' ? 'Saving…' : 'Save'}
-              </button>
+              {saves && (
+                <button
+                  ref={primaryButton}
+                  type='button'
+                  className='sorlo-button sorlo-button--primary'
+                  aria-busy={busy === 'save'}
+                  onClick={() => save(false)}
+                >
+                  {busy === 'save' ? 'Saving…' : 'Save'}
+                </button>
+              )}
             </>
           )
         }
         footer={
           entry &&
           (archived ? (
-            <button
-              type='button'
-              className='sorlo-button sorlo-button--danger'
-              aria-busy={busy === 'delete'}
-              onClick={remove}
-            >
-              <Trash2 /> {busy === 'delete' ? 'Deleting…' : 'Delete for good'}
-            </button>
+            archives && (
+              <button
+                type='button'
+                className='sorlo-button sorlo-button--danger'
+                aria-busy={busy === 'delete'}
+                onClick={remove}
+              >
+                <Trash2 /> {busy === 'delete' ? 'Deleting…' : 'Delete for good'}
+              </button>
+            )
           ) : (
             <>
-              {drafts && entry.status !== 'draft' && (
+              {drafts && entry.status !== 'draft' && on(type.name, 'publish') && (
                 <button type='button' className='sorlo-button' aria-busy={busy === 'unpublish'} onClick={unpublish}>
                   {busy === 'unpublish' ? 'Unpublishing…' : 'Unpublish'}
                 </button>
               )}
-              <button type='button' className='sorlo-button' aria-busy={busy === 'archive'} onClick={archive}>
-                <Archive /> {busy === 'archive' ? 'Archiving…' : 'Archive'}
-              </button>
+              {archives && (
+                <button type='button' className='sorlo-button' aria-busy={busy === 'archive'} onClick={archive}>
+                  <Archive /> {busy === 'archive' ? 'Archiving…' : 'Archive'}
+                </button>
+              )}
             </>
           ))
         }
@@ -1214,7 +1241,12 @@ export function EntryEditor({ type, entry: loaded }: { type: ContentType; entry?
         {entry && (versions.length > 0 || usedBy.length > 0) && (
           <>
             {versions.length > 0 && (
-              <Versions versions={versions} entry={entry} drafts={drafts} onRestore={restoreVersion} />
+              <Versions
+                versions={versions}
+                entry={entry}
+                drafts={drafts}
+                onRestore={saves ? restoreVersion : undefined}
+              />
             )}
             <UsedBy entries={usedBy} types={types} />
           </>

@@ -168,6 +168,7 @@ export function mcpRoutes(
       types,
       migrations,
       user,
+      grants: c.var.principal,
       versions,
       ...(writes && { writes: { token, ...(publishes && { publish: true }) } }),
     }

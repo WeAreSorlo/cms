@@ -6,7 +6,7 @@ import { hashToken } from '../src/passwords'
 import { ToolContext, callTool, tools } from '../src/tools'
 import { type ContentType, checkType } from '../src/types'
 import { db } from './database'
-import { setUp, toolContext, types as fixtureTypes } from './fixtures'
+import { giveRoles, setUp, toolContext, types as fixtureTypes } from './fixtures'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { FSDriver } from 'flydrive/drivers/fs'
@@ -75,6 +75,7 @@ beforeAll(async () => {
     .insertInto('users')
     .values({ id: bob.id, name: 'Bob', email: 'bob@example.com', password_hash: '' })
     .execute()
+  await giveRoles(bob.id)
   await db
     .insertInto('sessions')
     .values({

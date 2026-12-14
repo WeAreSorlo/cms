@@ -1,4 +1,5 @@
 import { ContentType, Entry, cms, errorMessage, shortDate, titleOf, usePageView } from './api'
+import { usePermissions } from './permissions'
 import {
   EmptyState,
   Loading,
@@ -33,6 +34,10 @@ export function SearchPage({ query, types }: { query: string; types: Map<string,
   const confirm = useConfirm()
   const toast = useToast()
   usePageView(null)
+  // Search goes through the types the person can read, and Replace, which saves drafts, the ones they can update
+  const { on } = usePermissions()
+  const readable = [...types.values()].filter((type) => on(type.name, 'read'))
+  const updates = readable.some((type) => on(type.name, 'update'))
 
   const schema = useMemo<Array<FieldSchema>>(
     () => [
@@ -43,17 +48,21 @@ export function SearchPage({ query, types }: { query: string; types: Map<string,
         instructions: 'Every type if none are chosen.',
         options: {
           multiple: true,
-          choices: [...types.values()].map((type) => ({ value: type.name, label: type.label })),
+          choices: readable.map((type) => ({ value: type.name, label: type.label })),
         },
       },
-      {
-        name: 'replace',
-        label: 'Replace with',
-        type: 'text',
-        instructions: "Replace swaps what's searched for this, exactly as written, capitals included.",
-      },
+      ...(updates
+        ? [
+            {
+              name: 'replace',
+              label: 'Replace with',
+              type: 'text',
+              instructions: "Replace swaps what's searched for this, exactly as written, capitals included.",
+            },
+          ]
+        : []),
     ],
-    [types],
+    [types, updates, readable.length],
   )
   const values = useMemo(
     () => ({
@@ -121,7 +130,7 @@ export function SearchPage({ query, types }: { query: string; types: Map<string,
     setReloads((count) => count + 1)
   }
 
-  const actions = (
+  const actions = updates && (
     <button
       type='button'
       className='sorlo-button sorlo-button--primary'

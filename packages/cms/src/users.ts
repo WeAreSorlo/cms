@@ -1,11 +1,22 @@
 import type { MailMessage, MailOptions } from '.'
-import { type ApiEnv, origin } from './access'
+import { type ApiEnv, adminRole, origin, personGrants } from './access'
 import { inputs, pickValues, validateServerValues } from './core'
 import { Database, isUuid, uuidv7 } from './db'
 import { escapeHtml } from './embed'
 import { clientIp, limitKey, rateLimiter } from './forms'
 import { hashPassword, hashToken, verifyPassword } from './passwords'
-import { accountSchema, inviteSchema, joinSchema, resetSchema, setupSchema, signInSchema } from './schemas'
+import { checkWithin, grantsOfRoles, lockRoles, otherAdmins } from './roles'
+import {
+  accountSchema,
+  inviteSchema,
+  invitingSchema,
+  joinSchema,
+  resetSchema,
+  rolesField,
+  setupSchema,
+  signInSchema,
+} from './schemas'
+import type { ContentType } from './types'
 import { Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { getCookie, setCookie } from 'hono/cookie'
@@ -283,6 +294,7 @@ export function sessionRoutes(db: Kysely<Database>, { url, mail, limits, proxies
         .values({ id: uuidv7(), name: values.name, email: values.email.toLowerCase(), password_hash: passwordHash })
         .returning(['id', 'email', 'name'])
         .executeTakeFirstOrThrow()
+      await trx.insertInto('user_roles').values({ user_id: user.id, role_id: adminRole }).execute()
       return { user, session: await newSession(trx, user.id) }
     })
     return made ? signedIn(c, made.session, made.user) : c.json({ message: setupClosed }, 409)
@@ -365,7 +377,7 @@ export function sessionRoutes(db: Kysely<Database>, { url, mail, limits, proxies
         .where('id', '=', found.id)
         .where('token_hash', '=', hash)
         .where('expires_at', '>', new Date())
-        .returning(['email', 'invited_by'])
+        .returning(['email', 'invited_by', 'role_ids'])
         .executeTakeFirst()
       if (!invite) return 'gone'
 
@@ -397,6 +409,20 @@ export function sessionRoutes(db: Kysely<Database>, { url, mail, limits, proxies
             .values({ id: uuidv7(), email: invite.email, ...person })
             .returning(columns)
             .executeTakeFirstOrThrow()
+      // The invite's roles, those that still exist, in place of any they had before they were removed
+      await trx.deleteFrom('user_roles').where('user_id', '=', user.id).execute()
+      if (invite.role_ids.length) {
+        await trx
+          .insertInto('user_roles')
+          .columns(['user_id', 'role_id', 'granted_by'])
+          .expression(
+            trx
+              .selectFrom('roles')
+              .select([sql.lit(user.id).as('user_id'), 'id', sql.lit(invite.invited_by).as('granted_by')])
+              .where('id', 'in', invite.role_ids),
+          )
+          .execute()
+      }
       return { user, session: await newSession(trx, user.id) }
     })
 
@@ -492,10 +518,41 @@ export function sessionRoutes(db: Kysely<Database>, { url, mail, limits, proxies
   return app
 }
 
-// The people routes behind the session: the Users page, invites, and your own account. Anyone signed in can invite,
-// remove and make reset links, until roles exist.
-export function userRoutes(db: Kysely<Database>, { url, mail, limits, proxies }: PeopleOptions) {
+// The people routes behind the session: the Users page, invites, and your own account. People whose roles give people
+// invite, remove, give roles and make reset links, for those who can do no more than they can.
+export function userRoutes(
+  db: Kysely<Database>,
+  types: Map<string, ContentType>,
+  { url, mail, limits, proxies }: PeopleOptions,
+) {
   const app = new Hono<ApiEnv>()
+
+  // The site's roles, for the fields that give them
+  const allRoles = () =>
+    db
+      .selectFrom('roles')
+      .select(['id', 'name'])
+      .orderBy(sql`lower(name)`)
+      .execute()
+
+  // Each person's or invite's roles, by name
+  const rolesOf = async (ids: Array<string>) => {
+    const rows = ids.length
+      ? await db
+          .selectFrom('user_roles')
+          .innerJoin('roles', 'roles.id', 'user_roles.role_id')
+          .select(['user_roles.user_id', 'roles.id', 'roles.name'])
+          .where('user_roles.user_id', 'in', ids)
+          .orderBy(sql`lower(roles.name)`)
+          .execute()
+      : []
+    return (id: string) => rows.filter((row) => row.user_id === id).map(({ id, name }) => ({ id, name }))
+  }
+
+  // Refuses to act on someone who can do more than the request's person, such as removing them or making their reset
+  // link, which signs in as them
+  const checkPerson = async (c: Context<ApiEnv>, id: string, message: string) =>
+    checkWithin(c, await personGrants(db, id, types), types, message)
 
   // Links in replies start from the site's address, or without one, from the address of the request, which is that of
   // someone signed in
@@ -525,6 +582,7 @@ export function userRoutes(db: Kysely<Database>, { url, mail, limits, proxies }:
       .orderBy('users.name')
       .orderBy('users.id')
       .execute()
+    const roles = await rolesOf(rows.map((row) => row.id))
     return rows.map((row) => ({
       id: row.id,
       name: row.name,
@@ -534,6 +592,7 @@ export function userRoutes(db: Kysely<Database>, { url, mail, limits, proxies }:
       invitedBy: row.inviter_id ? { id: row.inviter_id, name: row.inviter_name } : null,
       removedAt: row.removed_at,
       removedBy: row.remover_id ? { id: row.remover_id, name: row.remover_name } : null,
+      roles: roles(row.id),
     }))
   }
 
@@ -562,11 +621,13 @@ export function userRoutes(db: Kysely<Database>, { url, mail, limits, proxies }:
         'removed.id as removed_id',
         'removed.name as removed_name',
         'removed.removed_at',
+        'invites.role_ids',
       ])
       .$if(id !== undefined, (qb) => qb.where('invites.id', '=', id!))
       .orderBy('invites.created_at', 'desc')
       .orderBy('invites.id')
       .execute()
+    const roles = await allRoles()
     return rows.map((row) => ({
       id: row.id,
       email: row.email,
@@ -574,6 +635,7 @@ export function userRoutes(db: Kysely<Database>, { url, mail, limits, proxies }:
       createdAt: row.created_at,
       expiresAt: row.expires_at,
       restores: row.removed_id ? { id: row.removed_id, name: row.removed_name, removedAt: row.removed_at } : null,
+      roles: roles.filter((role) => row.role_ids.includes(role.id)),
     }))
   }
 
@@ -590,8 +652,11 @@ export function userRoutes(db: Kysely<Database>, { url, mail, limits, proxies }:
     const me = c.var.user.id
     if (id === me) return c.json({ message: "You can't remove yourself. Ask someone else to." }, 409)
     if (!isUuid(id)) throw new HTTPException(404)
+    await checkPerson(c, id, 'You can only remove someone who can do no more than you can.')
 
     const outcome = await db.transaction().execute(async (trx) => {
+      // Before the people's rows, as changing roles takes them, so the two never wait on each other
+      await lockRoles(trx)
       // Both people, locked in id order, so two removing each other at once take turns, and the second finds they've
       // been removed
       const rows = await trx
@@ -605,6 +670,14 @@ export function userRoutes(db: Kysely<Database>, { url, mail, limits, proxies }:
       const person = rows.find((row) => row.id === id)
       if (!person) return 404
       if (person.removed_at) return 409
+      // Removing takes their roles, so the last Admin stays, as giving roles keeps them
+      const admin = await trx
+        .selectFrom('user_roles')
+        .select('user_id')
+        .where('user_id', '=', id)
+        .where('role_id', '=', adminRole)
+        .executeTakeFirst()
+      if (admin && !(await otherAdmins(trx, id))) return 'lastAdmin'
 
       const now = new Date()
       // A blank password fails sign-in as an unknown email does, so only an invite brings them back
@@ -628,12 +701,17 @@ export function userRoutes(db: Kysely<Database>, { url, mail, limits, proxies }:
         .execute()
       // So nobody they invited, such as themselves at another address, gets in after them
       await trx.deleteFrom('invites').where('invited_by', '=', id).execute()
+      // An invite brings them back with its own roles
+      await trx.deleteFrom('user_roles').where('user_id', '=', id).execute()
       return 200
     })
 
     if (outcome === 401) return c.json({ message: 'Unauthenticated.' }, 401)
     if (outcome === 404) throw new HTTPException(404)
     if (outcome === 409) return c.json({ message: 'They were removed already.' }, 409)
+    if (outcome === 'lastAdmin') {
+      return c.json({ message: "They're the last Admin, so they stay. Make someone else an Admin first." }, 409)
+    }
     return c.json({ data: await find(id) })
   })
 
@@ -647,6 +725,7 @@ export function userRoutes(db: Kysely<Database>, { url, mail, limits, proxies }:
     if (person.removedAt) {
       return c.json({ message: "Someone removed can't reset their password. Invite them again instead." }, 409)
     }
+    await checkPerson(c, person.id, 'You can only make a reset link for someone who can do no more than you can.')
     const reset = await db
       .transaction()
       .execute(async (trx) =>
@@ -656,15 +735,50 @@ export function userRoutes(db: Kysely<Database>, { url, mail, limits, proxies }:
     return c.json({ data: { link: linkTo(base(c), 'reset', reset.token), expiresAt: reset.expiresAt } }, 201)
   })
 
+  // Change someone's roles, to those sent. Admin can't be taken from the last person who has it.
+  app.put('/users/:id/roles', async (c) => {
+    const person = await find(c.req.param('id'))
+    if (person.removedAt) return c.json({ message: 'They were removed. Invite them again instead.' }, 409)
+    const field = rolesField(await allRoles())
+    const values = pickValues([field], (await c.req.json().catch(() => null)) ?? {}, inputs)
+    const report = await validateServerValues([field], values, inputs)
+    if (!report.isValid) return c.json(report, 422)
+    const roleIds: Array<string> = values.roles
+    await checkPerson(c, person.id, 'You can only change the roles of someone who can do no more than you can.')
+    checkWithin(c, await grantsOfRoles(db, roleIds, types), types, 'You can only give roles within what you can do.')
+
+    const outcome = await db.transaction().execute(async (trx) => {
+      await lockRoles(trx)
+      if (!(await maker(trx, c.var.user.id))) return 401
+      const had = person.roles.some((role) => role.id === adminRole)
+      if (had && !roleIds.includes(adminRole) && !(await otherAdmins(trx, person.id))) return 409
+      await trx.deleteFrom('user_roles').where('user_id', '=', person.id).where('role_id', 'not in', roleIds).execute()
+      await trx
+        .insertInto('user_roles')
+        .values(roleIds.map((role) => ({ user_id: person.id, role_id: role, granted_by: c.var.user.id })))
+        .onConflict((oc) => oc.doNothing())
+        .execute()
+      return 200
+    })
+    if (outcome === 401) return c.json({ message: 'Unauthenticated.' }, 401)
+    if (outcome === 409) {
+      return c.json({ message: "They're the last Admin, so they keep it. Make someone else an Admin first." }, 409)
+    }
+    return c.json({ data: await find(person.id) })
+  })
+
   // The invites waiting, newest first, expired ones included
   app.get('/invites', async (c) => c.json({ data: await findInvites() }))
 
   // Invite someone, replacing any invite their address had, so its old link stops working. The reply holds the link,
   // as no other does, and says whether it was emailed too.
   app.post('/invites', async (c) => {
-    const values = pickValues(inviteSchema, (await c.req.json().catch(() => null)) ?? {}, inputs)
-    const report = await validateServerValues(inviteSchema, values, inputs)
+    const schema = invitingSchema(await allRoles())
+    const values = pickValues(schema, (await c.req.json().catch(() => null)) ?? {}, inputs)
+    const report = await validateServerValues(schema, values, inputs)
     if (!report.isValid) return c.json(report, 422)
+    const roleIds: Array<string> = values.roles
+    checkWithin(c, await grantsOfRoles(db, roleIds, types), types, 'You can only give roles within what you can do.')
 
     const address = values.email.toLowerCase()
     const taken = await db
@@ -683,6 +797,7 @@ export function userRoutes(db: Kysely<Database>, { url, mail, limits, proxies }:
       token_hash: hashToken(token),
       invited_by: c.var.user.id,
       expires_at: new Date(Date.now() + inviteLength),
+      role_ids: roleIds,
     }
     // A removal deletes the invites its person sent, so one they send meanwhile, such as to their own address, waits
     // for it and is refused

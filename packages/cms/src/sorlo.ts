@@ -1,4 +1,4 @@
-import { type Principal, internal, reading } from './access'
+import { type Principal, internal, reading, within } from './access'
 import { inProcess } from './client'
 import { type HookSettings, type Run, type SiteHooks, busyKey, depthKey, maxDepth, siteHooks } from './hooks'
 import type { ContentType } from './types'
@@ -17,10 +17,15 @@ export function hookRuntime(settings: HookSettings = {}, types: Map<string, Cont
 }
 
 // Gives a write's hooks the SDK, sending its requests to the app in this process: sorlo as the person behind the write,
-// which with no person only reads, and system as no one, for the site's own writes
+// within what their roles let them do, which with no person only reads, and system as no one, for the site's own
+// writes
 export function connectHooks(hooks: SiteHooks, app: Pick<Hono<any>, 'request'>) {
   hooks.clients = (run) => ({
-    sorlo: hookClient(app, run, { kind: 'internal', user: run.user, allowed: run.user ? internal : reading }),
+    sorlo: hookClient(app, run, {
+      kind: 'internal',
+      user: run.user,
+      ...(run.user ? within(run.as ?? { allowed: internal }, internal) : { allowed: reading }),
+    }),
     system: hookClient(app, run, { kind: 'internal', user: null, allowed: internal }),
   })
 }
@@ -35,7 +40,8 @@ function hookClient(app: Pick<Hono<any>, 'request'>, run: Run, principal: Princi
     {
       request: async (input, init, env) => {
         if ((init?.method ?? 'GET') === 'GET') return request(input, init, env)
-        if (!principal.allowed.has('entries.update')) {
+        // Only sorlo with no person behind it reads alone, while a person's roles may not let them change entries
+        if (principal.allowed === reading) {
           throw new Error(`No person is behind this ${run.source} write, so sorlo can only read. Write with system.`)
         }
         // Its versions would say they're from before the migration, which would then run on them again

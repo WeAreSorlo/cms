@@ -13,6 +13,7 @@ import {
 } from './api'
 import { useBeside } from './chat'
 import { fieldChoicesOf, filterOf, whereOf } from './lists'
+import { readOnly, usePermissions } from './permissions'
 import {
   Badge,
   Chips,
@@ -43,7 +44,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react'
-import { DragEvent, MouseEvent, useContext, useEffect, useRef, useState } from 'react'
+import { DragEvent, MouseEvent, useContext, useEffect, useMemo, useRef, useState } from 'react'
 
 export type { Media }
 
@@ -152,6 +153,8 @@ interface Pick {
 // details, in the URL's query. Files dropped on the grid upload, as chosen ones do. Given a field to pick for, it
 // shows only the types the field takes, keeps its filters to itself, and a click picks the file rather than editing it.
 export function MediaLibrary({ pick, query }: { pick?: Pick; query?: string }) {
+  // Uploading, by button and by dropping files, only for someone whose roles let them
+  const uploads = usePermissions().has('media.upload')
   const filters = useListQuery(pick ? undefined : query)
   const { page, setPage } = filters
   const [list, setList] = useState<{ data: Array<Media>; pagination: Pagination }>()
@@ -284,7 +287,7 @@ export function MediaLibrary({ pick, query }: { pick?: Pick; query?: string }) {
 
   // A button opens the hidden file input, which keyboards can't reach. It stays enabled while files go up, so it
   // keeps focus, and upload ignores a second go until the first is done.
-  const uploadButton = (
+  const uploadButton = uploads && (
     <button
       type='button'
       className={pick ? 'sorlo-button' : 'sorlo-button sorlo-button--primary'}
@@ -363,7 +366,7 @@ export function MediaLibrary({ pick, query }: { pick?: Pick; query?: string }) {
         </Notice>
       )}
 
-      <div className='cms-dropzone' data-dragging={dragging || undefined} {...drop}>
+      <div className='cms-dropzone' data-dragging={dragging || undefined} {...(uploads && drop)}>
         {!list && !error && <Loading />}
         {list?.data.length === 0 &&
           (where.length ? (
@@ -414,6 +417,10 @@ const valuesOf = (media: Media) => ({ name: media.name, alt: media.alt ?? '', ca
 // A file's details in a dialog, where its name, alt text and caption change, or it's deleted
 function MediaEditor({ media: loaded, onClose }: { media: Media; onClose: () => void }) {
   const form = useRef<FormHandle>(null)
+  // Its details are read only, and Save and Delete gone, for someone whose roles don't let them
+  const { has } = usePermissions()
+  const updates = has('media.update')
+  const schema = useMemo(() => readOnly(mediaSchema, !updates), [updates])
   const [media, setMedia] = useState(loaded)
   // What the form starts from, replaced after a save with the name as the server cleaned it
   const [shown, setShown] = useState(() => valuesOf(loaded))
@@ -491,26 +498,30 @@ function MediaEditor({ media: loaded, onClose }: { media: Media; onClose: () => 
       onClose={onClose}
       footer={
         <div className='cms-dialog-actions'>
-          <button
-            type='button'
-            className='sorlo-button sorlo-button--danger cms-dialog-actions__start'
-            onClick={(event) => remove(event.currentTarget.closest('dialog'))}
-          >
-            <Trash2 /> Delete
-          </button>
+          {has('media.delete') && (
+            <button
+              type='button'
+              className='sorlo-button sorlo-button--danger cms-dialog-actions__start'
+              onClick={(event) => remove(event.currentTarget.closest('dialog'))}
+            >
+              <Trash2 /> Delete
+            </button>
+          )}
           {problem && (
             <p className='cms-problem' role='alert'>
               <CircleAlert /> {problem}
             </p>
           )}
-          <button
-            type='button'
-            className='sorlo-button sorlo-button--primary'
-            aria-busy={busy === 'save'}
-            onClick={save}
-          >
-            {busy === 'save' ? 'Saving…' : 'Save'}
-          </button>
+          {updates && (
+            <button
+              type='button'
+              className='sorlo-button sorlo-button--primary'
+              aria-busy={busy === 'save'}
+              onClick={save}
+            >
+              {busy === 'save' ? 'Saving…' : 'Save'}
+            </button>
+          )}
         </div>
       }
     >
@@ -523,7 +534,7 @@ function MediaEditor({ media: loaded, onClose }: { media: Media; onClose: () => 
           </a>
         </p>
       </div>
-      <Form ref={form} schema={mediaSchema} values={shown} onValuesChange={setValues} />
+      <Form ref={form} schema={schema} values={shown} onValuesChange={setValues} />
       <UsedBy entries={usedBy} types={types} />
     </Modal>
   )

@@ -5,7 +5,7 @@ import { hashToken } from '../src/passwords'
 import { callTool, tools } from '../src/tools'
 import type { ContentType } from '../src/types'
 import { db } from './database'
-import { setUp, toolContext, types as fixtureTypes } from './fixtures'
+import { giveRoles, setUp, toolContext, types as fixtureTypes } from './fixtures'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { afterAll, beforeAll, expect, test } from 'vitest'
@@ -59,6 +59,7 @@ beforeAll(async () => {
     .insertInto('users')
     .values({ id: bob.id, name: 'Bob', email: 'bob@example.com', password_hash: '' })
     .execute()
+  await giveRoles(bob.id)
   await db
     .insertInto('sessions')
     .values({

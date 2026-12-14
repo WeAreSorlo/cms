@@ -18,7 +18,7 @@ const lastUsed = (key: ApiKey) => (key.lastUsedAt ? shortDate(key.lastUsedAt) : 
 let made: ApiKey | undefined
 
 // Every key for the delivery API, with what it can do, who made it and when it was last used, each opening on its
-// page. Anyone signed in can manage keys, under sorlo start too, since they're data rather than files.
+// page. People whose roles give keys manage them, under sorlo start too, since they're data rather than files.
 export function KeyList() {
   const [keys, setKeys] = useState<Array<ApiKey>>()
   const [error, setError] = useState('')

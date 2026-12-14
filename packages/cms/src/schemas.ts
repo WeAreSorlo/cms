@@ -30,6 +30,38 @@ export const setupSchema: Array<FieldSchema> = [
 // address the same way, checked by POST /v1/session/forgot.
 export const inviteSchema: Array<FieldSchema> = [{ name: 'email', label: 'Email', type: 'email', required: true }]
 
+// The roles a person can be given, on an invite and on their page
+export const rolesField = (roles: Array<{ id: string; name: string }>): FieldSchema => ({
+  name: 'roles',
+  label: 'Roles',
+  type: 'checkbox',
+  required: true,
+  instructions: 'They can do what any of their roles lets them. You can only give roles within what you can do.',
+  options: { choices: roles.map((role) => ({ value: role.id, label: role.name })) },
+})
+
+// An invite, on the admin's Users page and checked by POST /v1/invites, with the site's roles
+export const invitingSchema = (roles: Array<{ id: string; name: string }>): Array<FieldSchema> => [
+  ...inviteSchema,
+  rolesField(roles),
+]
+
+// A role, on the admin's Roles page and checked by its routes, with the site's types: a table of types by actions and
+// one of the admin's areas, whose inputs are in roleFields.ts
+export const roleSchema = (types: Array<{ id: string; label: string }>): Array<FieldSchema> => [
+  { name: 'name', label: 'Name', type: 'text', required: true, options: { placeholder: 'Blog editors' } },
+  { name: 'description', label: 'Description', type: 'textarea', options: { rows: 2 } },
+  {
+    name: 'types',
+    label: 'Content',
+    type: 'roleTypes',
+    instructions:
+      'Every type covers types added later too, and each type follows it until you change its row. Each action brings Read with it.',
+    options: { types },
+  },
+  { name: 'areas', label: 'The admin', type: 'roleAreas' },
+]
+
 // What someone invited chooses for themselves, on the invite's page and checked by POST /v1/session/invite
 export const joinSchema: Array<FieldSchema> = userSchema.filter((field) => field.name !== 'email')
 

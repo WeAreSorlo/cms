@@ -27,6 +27,7 @@ The same pages come with `@sorlo/cms`, in `node_modules/@sorlo/cms/docs/`, match
 - [Forms](forms.md): forms, their submissions and their spam
 - [Automations](automations.md): emails and webhooks when content changes
 - [People](people.md): the first account, inviting, removing and signing in
+- [Roles](roles.md): what people can do, on types and in the admin's areas, and who gives roles
 
 ## Building a frontend
 

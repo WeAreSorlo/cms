@@ -2,10 +2,11 @@ import { isUse, someField, usesOf } from '../src/fields'
 import { groupSchema } from '../src/schemas'
 import { ContentType, GroupsContext, SharedGroup, TypesContext, cms, errorMessage, reportOf } from './api'
 import { useInputs } from './fields'
+import { readOnly, useSchemaLock } from './permissions'
 import { Dialog, EmptyState, Notice, PageHeader, Panel, focusInvalid, useConfirm, useToast } from './ui'
 import Form, { FieldSchema, FormHandle } from '@sorlo/forms'
 import { Component, Plus, Trash2 } from 'lucide-react'
-import { MouseEvent, useContext, useRef, useState } from 'react'
+import { MouseEvent, useContext, useMemo, useRef, useState } from 'react'
 
 // Shared groups: fields defined once in schema/groups, which types use through Shared group
 // fields. Their list and editor sit beside content types, and the type editor swaps a type's own groups for them.
@@ -13,7 +14,7 @@ import { MouseEvent, useContext, useRef, useState } from 'react'
 // The builder is a form of its own, as in the type editor
 const fieldsSchema: Array<FieldSchema> = [{ name: 'fields', label: 'Fields', type: 'schemabuilder' }]
 
-const readOnly = 'Shared groups can only be changed in development, with sorlo dev. Their changes ship through git.'
+const devOnly = 'Shared groups can only be changed in development, with sorlo dev. Their changes ship through git.'
 
 // What a save said, kept for the page it moves to when a group is created or renamed
 let flash: { message: string; migration?: boolean; notes: Array<string> } | undefined
@@ -34,7 +35,9 @@ function usersOf(group: SharedGroup, types: Map<string, ContentType>, groups: Ma
 }
 
 // Every shared group, each opening in its editor
-export function GroupList({ groups, editable }: { groups: Map<string, SharedGroup>; editable: boolean }) {
+export function GroupList({ groups, editable: inDev }: { groups: Map<string, SharedGroup>; editable: boolean }) {
+  const lock = useSchemaLock(inDev, devOnly)
+  const editable = !lock
   const types = useContext(TypesContext)
   const newGroup = editable && (
     <a className='sorlo-button sorlo-button--primary' href='#/groups/new'>
@@ -46,7 +49,7 @@ export function GroupList({ groups, editable }: { groups: Map<string, SharedGrou
     <>
       <PageHeader title='Shared groups' />
       <Panel label='Shared groups' actions={newGroup} />
-      {!editable && <Notice>{readOnly}</Notice>}
+      {lock && <Notice>{lock}</Notice>}
       {groups.size === 0 ? (
         <EmptyState icon={<Component />} action={newGroup}>
           {editable
@@ -94,13 +97,18 @@ export function GroupList({ groups, editable }: { groups: Map<string, SharedGrou
 // content migration for every type that uses it, whose flags and TODOs the page lists.
 export function GroupEditor({
   group,
-  editable,
+  editable: inDev,
   onSaved,
 }: {
   group?: SharedGroup
   editable: boolean
   onSaved: () => Promise<unknown>
 }) {
+  const lock = useSchemaLock(inDev, devOnly)
+  const editable = !lock
+  // Read only, as under sorlo start, for someone whose roles don't let them change shared groups
+  const settingsSchema = useMemo(() => readOnly(groupSchema, !editable), [editable])
+  const builder = useMemo(() => readOnly(fieldsSchema, !editable), [editable])
   const settingsForm = useRef<FormHandle>(null)
   const fieldsForm = useRef<FormHandle>(null)
   // Around both forms, for finding the fields that stop a save
@@ -196,7 +204,7 @@ export function GroupEditor({
       />
 
       <div ref={forms}>
-        {!editable && <Notice>{readOnly}</Notice>}
+        {lock && <Notice>{lock}</Notice>}
         {result && (
           <Notice tone='success'>
             {result.message}
@@ -215,10 +223,10 @@ export function GroupEditor({
             )}
           </Notice>
         )}
-        <Form ref={settingsForm} schema={groupSchema} values={shown} onValuesChange={setSettings} />
+        <Form ref={settingsForm} schema={settingsSchema} values={shown} onValuesChange={setSettings} />
         <Form
           ref={fieldsForm}
-          schema={fieldsSchema}
+          schema={builder}
           inputs={inputs}
           values={shownFields}
           onValuesChange={(next) => setFields(next.fields ?? [])}

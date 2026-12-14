@@ -33,6 +33,27 @@ export interface Database {
     invited_by: string | null
     expires_at: Date
     created_at: Generated<Date>
+    // The roles accepting it gives, those that still exist
+    role_ids: Generated<Array<string>>
+  }
+  // What each role grants: on types, by a type's id or * for every type, and on the CMS's other areas
+  roles: {
+    id: string
+    name: string
+    description: Generated<string>
+    types: ColumnType<Array<{ type: string; actions: Array<string> }>, string | undefined, string>
+    areas: Generated<Array<string>>
+    created_by: string | null
+    updated_by: string | null
+    created_at: Generated<Date>
+    updated_at: Generated<Date>
+  }
+  // Who has which roles, and who gave them
+  user_roles: {
+    user_id: string
+    role_id: string
+    granted_by: string | null
+    granted_at: Generated<Date>
   }
   // Each person's link to choose a new password, from Forgot your password? or a colleague, which a new one replaces
   password_resets: {

@@ -669,6 +669,34 @@ test('the type editor says what "this" means, and Apply refuses without the type
   ).rejects.toThrow('Content types can only be changed in development, with sorlo dev. Their changes ship through git.')
 })
 
+test("someone whose roles don't change content types isn't offered the type tools, and Apply refuses their type proposals", async () => {
+  const { app, requests } = await scripted([calls({ name: 'create_content_type', input: titled }), said('Hello.')])
+  const chat = await newChat(app)
+  const [proposal] = proposalsIn(await ask(app, chat, 'Make jobs'))
+
+  // The same person, now an Editor, whose role doesn't give the type editor
+  const { userId } = await db.selectFrom('sessions').select('user_id as userId').executeTakeFirstOrThrow()
+  await db.updateTable('user_roles').set({ role_id: 'rol_editor' }).where('user_id', '=', userId).execute()
+  try {
+    await ask(app, chat, 'Hi')
+    const names = requests.at(-1)!.tools.map((spec) => spec.name)
+    expect(names).toEqual(toolSpecs.map((spec) => spec.name))
+    expect(requests.at(-1)!.system).toContain("Content types can't change here.")
+    const { body } = await admin(app, 'POST', `/chats/${chat}/proposals/apply`, { ids: [proposal.id] })
+    expect(body.data[0]).toEqual(
+      expect.objectContaining({
+        status: 403,
+        message: "Your roles don't let you change content types.",
+        data: expect.objectContaining({ status: 'pending' }),
+      }),
+    )
+    expect(existsSync(join(dirs.types, 'jobs.json'))).toBe(false)
+    expect((await admin(app, 'PUT', '/types/blog', blog)).status).toBe(403)
+  } finally {
+    await db.updateTable('user_roles').set({ role_id: 'rol_admin' }).where('user_id', '=', userId).execute()
+  }
+})
+
 test('with no snapshot yet, the first change still gets its migration, in the type editor too', async () => {
   const { app } = await scripted([], { snapshot: false })
   expect(existsSync(join(dirs.migrations, '.snapshot.json'))).toBe(false)

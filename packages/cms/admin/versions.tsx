@@ -17,6 +17,7 @@ import {
 import { Change, compare, compareParent, diffLines, diffWords, linksOf, parentField, toJson } from './compare'
 import { Version, restoreOnOpen, viaText } from './entries'
 import { useLinkNames } from './fields'
+import { usePermissions } from './permissions'
 import { Badge, Loading, Notice, PageHeader, Panel, StatusBadge, focusInvalid, useConfirm, useToast } from './ui'
 import Form, { FieldSchema, FormHandle } from '@sorlo/forms'
 import { Trash2 } from 'lucide-react'
@@ -177,6 +178,8 @@ export function VersionPage({ id, number, types }: { id: string; number: number;
   const [name, setName] = useState<{ name?: string }>({})
   const [nameStart, setNameStart] = useState<{ name: string }>()
   const nameForm = useRef<FormHandle>(null)
+  // Restoring, naming and deleting versions are saves, which only someone who can update the type makes
+  const { on } = usePermissions()
   const nameArea = useRef<HTMLDivElement>(null)
   const [error, setError] = useState('')
   const [problem, setProblem] = useState('')
@@ -289,6 +292,7 @@ export function VersionPage({ id, number, types }: { id: string; number: number;
   if (!version) return <Notice tone='danger'>Version {number} doesn't exist, or it was deleted.</Notice>
 
   const archived = !!entry.archivedAt
+  const updates = on(type.name, 'update')
   // A page's versions as JSON hold the parent each was saved under beside its values
   const asJson = (saved: (typeof values)[number]) =>
     type.structure === 'hierarchical' ? { parentId: saved.parentId, values: saved.values } : saved.values
@@ -411,7 +415,8 @@ export function VersionPage({ id, number, types }: { id: string; number: number;
         problem={problem}
         actions={
           !isCurrent &&
-          !archived && (
+          !archived &&
+          updates && (
             <button type='button' className='sorlo-button sorlo-button--primary' onClick={restore}>
               Restore
             </button>
@@ -420,7 +425,8 @@ export function VersionPage({ id, number, types }: { id: string; number: number;
         footer={
           !isCurrent &&
           !live &&
-          !archived && (
+          !archived &&
+          updates && (
             <button
               type='button'
               className='sorlo-button sorlo-button--danger'
@@ -450,7 +456,7 @@ export function VersionPage({ id, number, types }: { id: string; number: number;
             <p>{publishedBy(version)}</p>
           </section>
         )}
-        {!archived && nameStart && (
+        {!archived && updates && nameStart && (
           // Core's form has no submit button, so Enter in the field saves from here
           <div
             ref={nameArea}

@@ -744,7 +744,7 @@ export function Message({ message }: { message: ChatMessage }) {
           )}
           {pending.some((proposal) => proposal.kind === 'entry') && (
             <p className='cms-muted'>
-              Applying a change links its version to this chat, which anyone signed in can read.
+              Applying a change links its version to this chat, which anyone who can use the assistant can read.
             </p>
           )}
         </div>
@@ -1372,7 +1372,7 @@ function Rename({ chat, onClose }: { chat: Chat; onClose: () => void }) {
   )
 }
 
-// Someone else's chat, which anyone signed in can read once a version links to it, so an audit can open the
+// Someone else's chat, which anyone who can use the assistant can read once a version links to it, so an audit can open the
 // conversation behind a change. It has nothing to write in, and its proposals have no Apply or Skip.
 function SharedChatView({ chat }: { chat: SharedChat }) {
   const person = chat.user.name

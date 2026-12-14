@@ -1,6 +1,6 @@
 # MCP
 
-AI clients such as Claude Code, Cursor and VS Code can read the site's content at `/mcp`, the CMS's MCP server, with a token a person makes in the admin, change it with a token that saves drafts, and where the site allows it, publish it with a token that publishes. Each token acts as the person who made it. It's off until `sorlo.config.ts` turns it on, and the client brings its own model, so it needs no AI settings:
+AI clients such as Claude Code, Cursor and VS Code can read the site's content at `/mcp`, the CMS's MCP server, with a token a person makes in the admin, change it with a token that saves drafts, and where the site allows it, publish it with a token that publishes. Each token acts as the person who made it, within what their [roles](roles.md) let them do. It's off until `sorlo.config.ts` turns it on, and the client brings its own model, so it needs no AI settings:
 
 ```ts
 export default defineConfig({

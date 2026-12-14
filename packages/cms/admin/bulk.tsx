@@ -5,6 +5,7 @@ import { same } from './compare'
 import { CellText, FieldValue } from './entries'
 import { useInputs, useLinkNames } from './fields'
 import { hundredOf, ticksOf } from './lists'
+import { usePermissions } from './permissions'
 import {
   Badge,
   Dialog,
@@ -362,6 +363,8 @@ export function Grid({
   onChange: (index: number, path: Array<string>, value: unknown) => void
 }) {
   const table = useRef<HTMLTableElement>(null)
+  // Cells open for editing only for someone whose roles let them update the type
+  const updates = usePermissions().on(type.name, 'update')
   const cmsInputs = useInputs()
   // A cell edits Markdown as long text, since the grid's keys and widths have no room for its toolbar and preview
   const inputs = useMemo(
@@ -385,6 +388,7 @@ export function Grid({
   const edit = (row: number, column: number) => {
     const target = columns[column]
     if (!target || !(target.key in rows[row].report.validity) || target.field.readonly || target.field.disabled) return
+    if (!updates) return
 
     const { field, path } = target
     const values = rows[row].values
@@ -715,6 +719,9 @@ export function BulkEditor({ type, ids }: { type: ContentType; ids: Array<string
   )
   const toast = useToast()
   const confirm = useConfirm()
+  // Saving, and without drafts, publishing too, only for someone whose roles let them
+  const { on } = usePermissions()
+  const saves = on(type.name, 'update') && (type.drafts !== false || on(type.name, 'publish'))
   const inputs = useAllInputs()
   const area = useRef<HTMLDivElement>(null)
   // The list's ticks as the grid opened, and which hundred of them it shows, while there are more
@@ -847,7 +854,8 @@ export function BulkEditor({ type, ids }: { type: ContentType; ids: Array<string
         label={`${type.label}: bulk edit`}
         problem={problem}
         actions={
-          !!rows?.length && (
+          !!rows?.length &&
+          saves && (
             <>
               <button
                 type='button'
@@ -857,7 +865,7 @@ export function BulkEditor({ type, ids }: { type: ContentType; ids: Array<string
               >
                 {busy === 'save' ? 'Saving…' : 'Save'}
               </button>
-              {drafts && (
+              {drafts && on(type.name, 'publish') && (
                 <button
                   type='button'
                   className='sorlo-button sorlo-button--primary'
@@ -895,6 +903,7 @@ export function BulkEditor({ type, ids }: { type: ContentType; ids: Array<string
           Tick entries in the list to edit them here.
         </EmptyState>
       )}
+      {!saves && <Notice>Your roles let you read {type.label}, not change them.</Notice>}
       {!!rows?.length && <Grid type={type} columns={columns} rows={rows} onChange={change} />}
       {pages && <Pages pagination={pages} onPage={turn} />}
     </div>

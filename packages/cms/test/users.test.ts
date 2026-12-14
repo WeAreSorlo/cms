@@ -4,7 +4,7 @@ import { uuidv7 } from '../src/db'
 import { limitKey } from '../src/forms'
 import { hashPassword, hashToken, verifyPassword } from '../src/passwords'
 import { db } from './database'
-import { setUp, types } from './fixtures'
+import { giveRoles, setUp, types } from './fixtures'
 import { sql } from 'kysely'
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from 'vitest'
 
@@ -28,9 +28,10 @@ beforeEach(() => void (sent.length = 0))
 afterAll(() => db.destroy())
 
 // Someone signed in, with a session of their own
-async function person(name: string, email: string, password_hash = 'unused') {
+async function person(name: string, email: string, password_hash = 'unused', roles?: Array<string>) {
   const id = uuidv7()
   await db.insertInto('users').values({ id, name, email, password_hash }).execute()
+  await giveRoles(id, roles)
   return { id, cookie: await session(id) }
 }
 
@@ -69,7 +70,7 @@ test('an invite is a link shown once, emailed from the site’s address, which j
   const response = await app.request('http://evil.example/v1/invites', {
     method: 'POST',
     headers: { cookie: ada.cookie, origin: 'http://evil.example', 'content-type': 'application/json' },
-    body: JSON.stringify({ email: 'Sam@Example.com' }),
+    body: JSON.stringify({ email: 'Sam@Example.com', roles: ['rol_editor'] }),
   })
   expect(response.status).toBe(201)
   const { data } = await response.json()
@@ -80,6 +81,7 @@ test('an invite is a link shown once, emailed from the site’s address, which j
     createdAt: expect.any(String),
     expiresAt: expect.any(String),
     restores: null,
+    roles: [{ id: 'rol_editor', name: 'Editor' }],
     link: expect.stringMatching(/^https:\/\/cms\.example\.com\/admin\/#\/invite\/[\w-]{43}$/),
     emailed: true,
   })
@@ -121,7 +123,8 @@ test('an invite is a link shown once, emailed from the site’s address, which j
 })
 
 test('an invite stops working once it expires, once another replaces it, and once it’s deleted', async () => {
-  const invite = async (email: string) => (await as(ada)('POST', '/invites', { email })).body.data
+  const invite = async (email: string) =>
+    (await as(ada)('POST', '/invites', { email, roles: ['rol_editor'] })).body.data
   const join = async (link: string) =>
     (await post('/session/invite', { token: tokenOf(link), name: 'Jo', password: 'correct horse' })).status
 
@@ -149,11 +152,11 @@ test('an invite stops working once it expires, once another replaces it, and onc
 })
 
 test('an address with an account can’t be invited, and one that gets an account first can’t join', async () => {
-  const taken = await as(ada)('POST', '/invites', { email: 'Ada@example.com' })
+  const taken = await as(ada)('POST', '/invites', { email: 'Ada@example.com', roles: ['rol_editor'] })
   expect(taken.status).toBe(422)
   expect(taken.body.fields.email.messages).toEqual(['This email already has an account.'])
 
-  const { link } = (await as(ada)('POST', '/invites', { email: 'kim@example.com' })).body.data
+  const { link } = (await as(ada)('POST', '/invites', { email: 'kim@example.com', roles: ['rol_editor'] })).body.data
   await person('Kim', 'kim@example.com')
   const joined = await post('/session/invite', { token: tokenOf(link), name: 'Kim', password: 'correct horse' })
   expect(joined.status).toBe(409)
@@ -161,7 +164,7 @@ test('an address with an account can’t be invited, and one that gets an accoun
 
 test('without the site’s address, links start from the request’s and nothing is emailed', async () => {
   const plain = createApp(db, types, { mail })
-  const { status, body } = await as(ada, plain)('POST', '/invites', { email: 'lee@example.com' })
+  const { status, body } = await as(ada, plain)('POST', '/invites', { email: 'lee@example.com', roles: ['rol_editor'] })
   expect(status).toBe(201)
   expect(body.data.link).toMatch(/^http:\/\/localhost\/admin\/#\/invite\//)
   expect(body.data.emailed).toBe(false)
@@ -175,7 +178,7 @@ test('without the site’s address, links start from the request’s and nothing
     url: 'https://cms.example.com',
     mail: { from: 'x@example.com', send: async () => Promise.reject(new Error('Mail is down')) },
   })
-  const failed = await as(ada, failing)('POST', '/invites', { email: 'lee@example.com' })
+  const failed = await as(ada, failing)('POST', '/invites', { email: 'lee@example.com', roles: ['rol_editor'] })
   expect(failed.body.data.emailed).toBe(false)
   expect(log).toHaveBeenCalledWith("Couldn't send an invite:", 'Mail is down')
   expect(JSON.stringify(log.mock.calls)).not.toContain(tokenOf(failed.body.data.link))
@@ -196,7 +199,7 @@ test('removing someone keeps their row and name, and ends their sessions, passwo
     .returning('id')
     .executeTakeFirstOrThrow()
   await as(ada)('POST', `/users/${alex.id}/reset`)
-  await as(alex)('POST', '/invites', { email: 'alex.again@example.com' })
+  await as(alex)('POST', '/invites', { email: 'alex.again@example.com', roles: ['rol_editor'] })
   const key = (await as(alex)('POST', '/keys', { name: 'Website', scopes: [] })).body.data
 
   const removed = await as(ada)('POST', `/users/${alex.id}/remove`)
@@ -253,7 +256,7 @@ test('a sign-in, token, invite, key, reset link or account save racing someone�
     racing = Promise.all([
       statusOf(post('/session', { email: 'cy@example.com', password: 'correct horse' })),
       statusOf(asCy('POST', '/tokens', { name: 'Racing', scopes: [] })),
-      statusOf(asCy('POST', '/invites', { email: 'cy.again@example.com' })),
+      statusOf(asCy('POST', '/invites', { email: 'cy.again@example.com', roles: ['rol_editor'] })),
       statusOf(asCy('POST', '/keys', { name: 'Racing', scopes: [] })),
       statusOf(asCy('POST', `/users/${ada.id}/reset`)),
       statusOf(
@@ -387,7 +390,7 @@ test('inviting a removed person’s address brings back their account, history a
   const versions = (await as(ada)('GET', `/entries/${entry}/versions`)).body.data
   expect(versions[0].createdBy).toEqual({ id: eve.id, name: 'Eve' })
 
-  const { data } = (await as(ada)('POST', '/invites', { email: 'eve@example.com' })).body
+  const { data } = (await as(ada)('POST', '/invites', { email: 'eve@example.com', roles: ['rol_editor'] })).body
   expect(data.restores).toEqual({ id: eve.id, name: 'Eve', removedAt: expect.any(String) })
   expect(
     (await as(ada)('GET', '/invites')).body.data.find((found: { id: string }) => found.id === data.id).restores,

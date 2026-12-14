@@ -4,7 +4,7 @@ import { createApiKey } from '../src/keys'
 import { hashToken } from '../src/passwords'
 import { tools } from '../src/tools'
 import { db } from './database'
-import { setUp, types } from './fixtures'
+import { giveRoles, setUp, types } from './fixtures'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { createRequire } from 'node:module'
@@ -27,6 +27,7 @@ beforeAll(async () => {
     .insertInto('users')
     .values({ id: bob.id, name: 'Bob', email: 'bob@example.com', password_hash: '' })
     .execute()
+  await giveRoles(bob.id)
   await db
     .insertInto('sessions')
     .values({

@@ -1,6 +1,7 @@
 import { form, holdsOne, idsOf, media, relationship, relationshipOptions, shared, sharedOptions } from '../src/fields'
 import { ContentType, Entry, GroupsContext, TypesContext, cms, errorMessage, pluginInputs, titleOf } from './api'
 import { Media, MediaLibrary, Thumbnail } from './media'
+import { usePermissions } from './permissions'
 import { Badge, Chips, Dialog, EmptyState, IconButton, Loading, Notice, TypeIcon } from './ui'
 import { type PickedEntry, type PickedFile, type Pickers, PickersContext, lexical } from '@sorlo/field-lexical'
 import { markdown } from '@sorlo/field-markdown'
@@ -153,9 +154,14 @@ function ChooseButton({
 function RelationshipPicker() {
   const { id, labelId, aria, label, options } = useFieldContext()
   const types = useContext(TypesContext)
+  // The types it links to whose entries the person's roles let them read, which Choose lists
+  const { on } = usePermissions()
   const allowed = useMemo(
-    () => [...types.values()].filter((type) => !options?.types?.length || options.types.includes(type.id)),
-    [types, options?.types],
+    () =>
+      [...types.values()].filter(
+        (type) => (!options?.types?.length || options.types.includes(type.id)) && on(type.name, 'read'),
+      ),
+    [types, options?.types, on],
   )
   const [open, setOpen] = useState(false)
   const links = useLinks<Entry>(async (ids) => {
@@ -198,7 +204,7 @@ function RelationshipPicker() {
           })}
         </ul>
       )}
-      {!links.locked && links.canAdd && (
+      {!links.locked && links.canAdd && allowed.length > 0 && (
         <ChooseButton
           id={id}
           aria={aria}
@@ -305,6 +311,8 @@ function EntrySearch({
 // A media field: the files it links to, and the media library to choose more from or upload them to
 function MediaPicker() {
   const { id, labelId, aria, label, options } = useFieldContext()
+  // Choosing a file browses the media library, which needs its Read
+  const browses = usePermissions().has('media.read')
   const [open, setOpen] = useState(false)
   const links = useLinks<Media>(async (ids) => {
     const { data } = await cms.media.list({ perPage: 100, where: [[{ field: 'id', op: 'in', value: ids }]] })
@@ -331,7 +339,7 @@ function MediaPicker() {
           })}
         </ul>
       )}
-      {!links.locked && links.canAdd && (
+      {!links.locked && links.canAdd && browses && (
         <ChooseButton
           id={id}
           aria={aria}
@@ -449,6 +457,8 @@ function FormPicker() {
 // theirs. An editor asks for a pick and gets the file or entry chosen, or nothing once the dialog closes.
 export function RichTextPickers({ children }: { children: ReactNode }) {
   const types = useContext(TypesContext)
+  // Links go to entries the person can read, and files come from the library, which needs its Read
+  const { has, on } = usePermissions()
   const [open, setOpen] = useState<{ kind: 'media' | 'entry'; done: (picked: any) => void }>()
   const pickers = useMemo<Pickers>(
     () => ({
@@ -471,13 +481,17 @@ export function RichTextPickers({ children }: { children: ReactNode }) {
       {children}
       {open?.kind === 'media' && (
         <Dialog title='Insert a file' onClose={() => close(null)}>
-          <MediaLibrary pick={{ chosen: [], onPick: (file) => close(file) }} />
+          {has('media.read') ? (
+            <MediaLibrary pick={{ chosen: [], onPick: (file) => close(file) }} />
+          ) : (
+            <Notice>Your roles don't let you see the media library.</Notice>
+          )}
         </Dialog>
       )}
       {open?.kind === 'entry' && (
         <Dialog title='Link to an entry' onClose={() => close(null)}>
           <EntrySearch
-            types={[...types.values()]}
+            types={[...types.values()].filter((type) => on(type.name, 'read'))}
             chosen={[]}
             onPick={(entry) => close({ id: entry.id, title: titleOf(types.get(entry.type)!, entry) })}
           />

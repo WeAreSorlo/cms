@@ -212,7 +212,7 @@ export function formRoutes(hooks?: SiteHooks) {
   // false, and one made through a token starts closed, for a person or a token that publishes to open. A new form can
   // bring its own id, a UUID, such as one a proposal gave it, which replies 409 once it's taken.
   const save = async (c: Context<ApiEnv>, existing?: FormRow) => {
-    can(c, 'forms.write')
+    can(c, existing ? 'forms.update' : 'forms.create')
     const body = await c.req.json().catch(() => ({}))
     if (!existing && body?.id !== undefined && !isUuid(body.id)) {
       throw new HTTPException(400, { message: 'id must be a UUID.' })
@@ -304,7 +304,7 @@ export function formRoutes(hooks?: SiteHooks) {
 
   // A form's inbox, or its archive with archived=true, or its spam with spam=true
   app.get('/forms/:id/submissions', async (c) => {
-    can(c, 'submissions')
+    can(c, 'submissions.read')
     const form = await find(c, c.req.param('id'))
     const query = parseSubmissionQuery(c.req.query(), c.var.queries.maxPerPage)
     const views = { archived: c.req.query('archived') === 'true', spam: c.req.query('spam') === 'true' }
@@ -317,7 +317,7 @@ export function formRoutes(hooks?: SiteHooks) {
   const change =
     (set: { archived_at?: RawBuilder<Date> | null; spam?: boolean }, action?: 'archive' | 'restore') =>
     async (c: Context<ApiEnv>) => {
-      can(c, 'submissions')
+      can(c, action ? 'submissions.archive' : 'submissions.update')
       const id = c.req.param('id')!
       const write = writeOf(hooks, c)
       const row = await transaction(c.var.db, async (trx) => {

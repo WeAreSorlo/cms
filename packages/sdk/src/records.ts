@@ -181,6 +181,41 @@ export interface SignedIn {
   name: string
 }
 
+export interface RoleRef {
+  id: string
+  name: string
+}
+
+// What a role lets people do to a type's entries: read covers live copies and drafts, and delete archives, restores
+// and deletes for good
+export type RoleAction = 'create' | 'read' | 'update' | 'delete' | 'publish'
+
+// What a role grants: actions on types, by a type's id or * for every type, including those added later, where a row
+// for one type replaces * for it, and the CMS's other areas. Admin is the CMS's own and can do everything.
+export interface Role {
+  id: string
+  name: string
+  description: string
+  builtIn: boolean
+  types: Array<{ type: string; actions: Array<RoleAction> }>
+  areas: Array<string>
+  // Who has it, those not removed
+  people: Array<PersonRef>
+  createdAt: string
+  updatedAt: string
+}
+
+// The signed-in person, with their roles and what those let them do together, as the admin shows its pages by
+export interface Session extends SignedIn {
+  roles: Array<RoleRef>
+  permissions: {
+    admin: boolean
+    areas: Array<string>
+    // By each type's name
+    types: Record<string, Array<RoleAction>>
+  }
+}
+
 export interface Person {
   id: string
   name: string
@@ -190,6 +225,7 @@ export interface Person {
   invitedBy: PersonRef | null
   removedAt: string | null
   removedBy: PersonRef | null
+  roles: Array<RoleRef>
 }
 
 // An invite. Only the reply that makes it holds its link, since only its hash is kept.
@@ -201,6 +237,8 @@ export interface Invite {
   expiresAt: string
   // The person removed whom accepting brings back
   restores: { id: string; name: string; removedAt: string } | null
+  // The roles accepting it gives
+  roles: Array<RoleRef>
   link?: string
   emailed?: boolean
 }

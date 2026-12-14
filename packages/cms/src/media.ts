@@ -1,5 +1,5 @@
 import { MediaOptions, Storage, defaultMediaTypes } from '.'
-import { type ApiEnv, allow, origin, peopleFor, userId, writeOf } from './access'
+import { type ApiEnv, allow, can, may, origin, peopleFor, userId, writeOf } from './access'
 import { download, webhookNetworks } from './actions'
 import { inputs, pickValues, validateServerValues } from './core'
 import { Database, isUuid, transaction, uuidv7 } from './db'
@@ -287,14 +287,29 @@ export function mediaRoutes(
   // A file as a request reads it, with who uploaded it for those who can see people
   const shown = (c: Context<ApiEnv>, row: MediaRow & Named) => peopleFor(c, toAdminMedia(row, origin(c)))
 
-  app.get('/v1/media', allow('media.read'), async (c) => {
-    const { data, pagination } = await listMedia(c.var.db, parseMediaQuery(c.req.query(), c.var.queries.maxPerPage))
+  // Anyone who reads entries looks up the files they use, by id, as with() gives them anyway and their files are
+  // public. Listing and searching the library is the media library's own Read.
+  const looksUp = (c: Context<ApiEnv>) => may(c.var.principal, 'media.read') || may(c.var.principal, 'entries.read')
+
+  app.get('/v1/media', async (c) => {
+    const query = parseMediaQuery(c.req.query(), c.var.queries.maxPerPage)
+    const [group] = query.where
+    const condition = group?.length === 1 ? group[0] : undefined
+    const byIds =
+      query.where.length === 1 &&
+      !!condition &&
+      'field' in condition &&
+      condition.field === 'id' &&
+      condition.op === 'in'
+    if (!(byIds && looksUp(c))) can(c, 'media.read')
+    const { data, pagination } = await listMedia(c.var.db, query)
     return c.json({ data: data.map((row) => shown(c, row)), pagination })
   })
 
-  app.get('/v1/media/:id', allow('media.read'), async (c) =>
-    c.json({ data: shown(c, await findMedia(c.var.db, c.req.param('id'))) }),
-  )
+  app.get('/v1/media/:id', async (c) => {
+    if (!looksUp(c)) can(c, 'media.read')
+    return c.json({ data: shown(c, await findMedia(c.var.db, c.req.param('id'))) })
+  })
 
   if (!storage) return app
   const drive = new DriveManager(storage)
@@ -402,10 +417,11 @@ export function mediaRoutes(
     return c.json({ data: shown(c, updated), ...write.reply })
   })
 
-  // The entries that link to the file
+  // The entries that link to the file, of the types whose drafts the request may read
   app.get('/v1/media/:id/used-by', allow('entries.drafts'), async (c) => {
     const row = await findMedia(c.var.db, c.req.param('id'))
-    return c.json({ data: (await usedBy(c.var.db, row.id)).map((row) => peopleFor(c, toAdminEntry(row))) })
+    const rows = (await usedBy(c.var.db, row.id)).filter((row) => may(c.var.principal, 'entries.drafts', row.type))
+    return c.json({ data: rows.map((row) => peopleFor(c, toAdminEntry(row))) })
   })
 
   // Deletes the file with its row. A file that can't be deleted keeps its row, so deleting it can be tried again.

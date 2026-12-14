@@ -1,4 +1,5 @@
 import type { VersionOptions } from '.'
+import { type Grants, may } from './access'
 import type { Cms } from './client'
 import type { ContentMigrationFile } from './content'
 import {
@@ -58,6 +59,8 @@ export interface ToolContext {
   migrations: () => Promise<Record<string, ContentMigrationFile>>
   // Who the tools act as: a personal token's maker, or whoever is signed in
   user: { id: string; email: string; name: string }
+  // What they can do, which the assistant's proposals keep to, since they're checked here rather than through cms
+  grants: Grants
   // How many versions each entry keeps, as for the editor's saves
   versions?: VersionOptions
   // Where the write tools' changes go: proposed in the assistant's chat, from one of its replies' tool calls, or saved
@@ -286,6 +289,10 @@ async function proposeEntry(
     before,
   }: { type: ContentType; row?: Read; id: string; after: EntryChange; before?: EntryChange },
 ) {
+  // As Apply's save would refuse it
+  if (!may(context.grants, row ? 'entries.update' : 'entries.create', type.name)) {
+    throw refused(`The person's roles don't let them ${row ? 'edit' : 'make'} ${type.label}.`)
+  }
   const changes = proposals(context.db, context.types, context.migrations, context.versions)
   const applied = await changes.saver.migrated()
   const pendingForms = await changes.pendingForms(chat.chat)
@@ -1159,6 +1166,10 @@ export const tools = [
     run: async (context, { find, replace, types: names, ids, after }) => {
       const writes = writing(context)
       const all = (names ?? [...context.types.keys()]).map((name) => typeNamed(context.types, name))
+      // As POST /replace does: types named must each be editable, and with none named, it goes through those that are
+      const editable = all.filter((type) => may(context.grants, 'entries.update', type.name))
+      const locked = all.find((type) => !editable.includes(type))
+      if (names && locked) throw refused(`The person's roles don't let them edit ${locked.label}.`)
       if (find === replace) throw refused('Nothing to change: the text and its replacement are the same.')
       if (after !== undefined && !isUuid(after)) throw refused("after must be the id the last call's note gave.")
       const changed: Array<Record<string, unknown>> = []
@@ -1197,7 +1208,7 @@ export const tools = [
         // In a chat, the person applies and publishes a type without drafts
         done = await replaceText(
           context.db,
-          { find, replace, types: all, ids, after },
+          { find, replace, types: editable, ids, after },
           async ({ row, type, after, before, count }) => {
             try {
               const { proposal, title } = await proposeEntry(context, writes, { type, row, id: row.id, after, before })

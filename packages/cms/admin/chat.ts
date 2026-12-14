@@ -8,7 +8,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 export type { ChatFile, ChatMessage, Proposal }
 export type Reply = Extract<ChatMessage, { role: 'assistant' }>
 
-// A chat someone else wrote, which anyone signed in can read once a version links to it
+// A chat someone else wrote, which anyone who can use the assistant can read once a version links to it
 export interface SharedChat extends Chat {
   user: { id: string; name: string }
   messages: Array<ChatMessage>

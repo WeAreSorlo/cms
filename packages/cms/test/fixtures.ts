@@ -1,4 +1,4 @@
-import { type Principal, everything, tokenActions } from '../src/access'
+import { type Principal, adminRole, everything, tokenActions } from '../src/access'
 import { inProcess } from '../src/client'
 import { Database, uuidv7 } from '../src/db'
 import { loadMigrations, migrate, migrationsDir } from '../src/migrator'
@@ -150,13 +150,21 @@ export const contactFields: Array<FieldSchema> = [
   },
 ]
 
-// A migrated database with a signed-in user, returning the user's ID and session cookie
+// Gives someone roles, Admin unless others are named
+export const giveRoles = (userId: string, roles = [adminRole]) =>
+  db
+    .insertInto('user_roles')
+    .values(roles.map((role) => ({ user_id: userId, role_id: role })))
+    .execute()
+
+// A migrated database with a signed-in Admin, returning the user's ID and session cookie
 export async function setUp() {
   await resetDb()
   await migrate(db, await loadMigrations(migrationsDir))
 
   const id = uuidv7()
   await db.insertInto('users').values({ id, name: 'Ada', email: 'ada@example.com', password_hash: 'unused' }).execute()
+  await giveRoles(id)
   await db
     .insertInto('sessions')
     .values({
@@ -193,6 +201,7 @@ export function toolContext(
     types: all,
     migrations: async () => ({}),
     user,
+    grants: principal,
     ...(writes && { writes }),
   }
 }

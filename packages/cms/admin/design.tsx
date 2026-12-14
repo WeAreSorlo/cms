@@ -96,7 +96,13 @@ const sampleFiles: Array<Media> = [
 ]
 
 // People: you, someone Levi invited, someone who has never signed in, and someone removed, whom an invite brings back
-const samplePerson = { lastActiveAt: null, invitedBy: null, removedAt: null, removedBy: null }
+const samplePerson = {
+  lastActiveAt: null,
+  invitedBy: null,
+  removedAt: null,
+  removedBy: null,
+  roles: [{ id: 'rol_editor', name: 'Editor' }],
+}
 // A name too long for the nav's button, which the menu shows in full
 const countess = { name: 'Augusta Ada King, Countess of Lovelace', email: 'ada@example.com' }
 
@@ -137,6 +143,7 @@ const sampleInvites: Array<Invite> = [
     createdAt: '2026-11-03T14:00:00Z',
     expiresAt: '2026-11-10T14:00:00Z',
     restores: null,
+    roles: [{ id: 'rol_contributor', name: 'Contributor' }],
   },
   {
     id: 'inv_sam',
@@ -145,6 +152,7 @@ const sampleInvites: Array<Invite> = [
     createdAt: '2026-10-20T09:00:00Z',
     expiresAt: '2026-10-27T09:00:00Z',
     restores: { id: 'usr_sam', name: 'Sam Lee', removedAt: '2026-11-01T10:00:00Z' },
+    roles: [{ id: 'rol_editor', name: 'Editor' }],
   },
 ]
 

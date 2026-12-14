@@ -342,14 +342,15 @@ function eachLink(
 const among = (ids: Iterable<string>) => sql<SqlBool>`id = any(${[...ids]}::uuid[])`
 
 // The entries and files with some IDs, as the delivery API returns them, each kind in one query. Entries are live
-// copies, or for a preview, drafts, and those it doesn't serve, such as unpublished or archived ones, are left out.
+// copies, or for a preview, drafts, and those it doesn't serve, such as unpublished or archived ones and those of
+// types the request can't read, are left out.
 async function loadLinked(
   db: Kysely<Database>,
-  types: Map<string, ContentType>,
   origin: string,
   entryIds: Iterable<string>,
   mediaIds: Iterable<string>,
   draft: boolean,
+  readable: Array<string>,
 ) {
   const [entries, files] = [[...entryIds], [...mediaIds]]
   return {
@@ -361,7 +362,7 @@ async function loadLinked(
             .$castTo<Delivered>()
             .where(among(entries))
             // Entries of a type that's been removed stay in the database, but the API doesn't serve them
-            .where('type', 'in', [...types.keys()])
+            .where(sql<SqlBool>`type = any(${readable}::text[])`)
             .execute()
       ).map((row) => [row.id, toEntry(row)]),
     ),
@@ -405,6 +406,8 @@ export async function deliverValues(
   origin: string,
   entries: Iterable<Entry>,
   draft = false,
+  // The types whose entries links can show, by name
+  readable = [...types.keys()],
 ) {
   const delivering = [...entries].flatMap((entry) => {
     const fields = (types.get(entry.type)?.fields ?? []).filter((field) => someField([field], delivers))
@@ -422,7 +425,7 @@ export async function deliverValues(
       return value
     })
   }
-  const found: LinkedRecords = await loadLinked(db, types, origin, entryIds, mediaIds, draft)
+  const found: LinkedRecords = await loadLinked(db, origin, entryIds, mediaIds, draft, readable)
   for (const { entry, fields } of delivering) {
     entry.values = {
       ...entry.values,
@@ -448,6 +451,8 @@ export async function resolveLinks(
   depth: number,
   maxLinks: number,
   draft = false,
+  // The types whose entries links can show, by name
+  readable = [...types.keys()],
 ) {
   // Each entry of a level, with how many places the reply shows it
   let level = entries.map((entry) => ({ entry, names: names as Array<string> | undefined, shown: 1 }))
@@ -480,10 +485,10 @@ export async function resolveLinks(
       )
     }
 
-    const found = await loadLinked(db, types, origin, entryIds.keys(), mediaIds, draft)
+    const found = await loadLinked(db, origin, entryIds.keys(), mediaIds, draft, readable)
     const { entries: linked, media: files } = found
     // Linked entries are delivered as any is, such as with their rich text as HTML
-    await deliverValues(db, types, origin, linked.values(), draft)
+    await deliverValues(db, types, origin, linked.values(), draft, readable)
 
     // The second swaps each ID for its record
     const swap =
