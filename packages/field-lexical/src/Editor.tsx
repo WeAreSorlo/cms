@@ -73,7 +73,7 @@ import {
 } from 'lucide-react'
 import { type KeyboardEvent, useCallback, useContext, useEffect, useRef, useState } from 'react'
 
-const t = (key: string, options?: Record<string, unknown>) => i18n.t(key, options)
+const t = (key: string, options: Record<string, unknown> = {}) => i18n.t(key, options)
 
 const nodes = [
   HeadingNode,

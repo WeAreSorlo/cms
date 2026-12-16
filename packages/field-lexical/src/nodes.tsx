@@ -19,7 +19,7 @@ import { type JSX, createContext, useContext, useEffect, useMemo, useState } fro
 
 // Sorlo's nodes, which hold IDs: a link to an entry, a file from the host's media library, and a modular field's block
 
-const t = (key: string, options?: Record<string, unknown>) => i18n.t(key, options)
+const t = (key: string, options: Record<string, unknown> = {}) => i18n.t(key, options)
 
 export type SerializedEntryLink = SerializedElementNode & { entry: string }
 export type SerializedMedia = SerializedLexicalNode & { media: string }

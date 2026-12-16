@@ -19,7 +19,7 @@ import { type KeyboardEvent, Suspense, lazy, useLayoutEffect, useRef, useState }
 // The Markdown parser is most of the field's size, so it loads with the first preview rather than with every form
 const Preview = lazy(() => import('./Preview').then((module) => ({ default: module.Preview })))
 
-const t = (key: string, options?: Record<string, unknown>) => i18n.t(key, options)
+const t = (key: string, options: Record<string, unknown> = {}) => i18n.t(key, options)
 
 // Shortcuts take Cmd on a Mac, where Ctrl+B and Ctrl+I already move the caret, and Ctrl elsewhere
 const mac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
