@@ -89,21 +89,25 @@ function Tick({
 const ruledLevel = (row: TypeGrant | undefined, field: RoleType['fields'][number]): FieldLevel =>
   row?.fields?.[field.id] ?? (field.restricted ? 'hidden' : (row?.otherFields ?? 'edit'))
 
-// The choice of Hidden, Read only and Edit for one of a type's fields, or for its Other fields
+// The choice for one of a type's fields: following Other fields, which a restricted field never does, until the row
+// names it, then Hidden, Read only or Edit. Other fields itself has the three.
 function LevelPick({
   label,
   value,
+  inherit,
   inherited,
   disabled,
   noHidden,
   onChange,
 }: {
   label: string
-  value: FieldLevel
+  value: FieldLevel | 'inherit'
+  // The first choice, saying what a field the row doesn't name gets, or none for Other fields
+  inherit?: string
   inherited: boolean
   disabled?: boolean
   noHidden?: boolean
-  onChange: (level: FieldLevel) => void
+  onChange: (level: FieldLevel | 'inherit') => void
 }) {
   return (
     <div className='sorlo-input__select'>
@@ -112,8 +116,9 @@ function LevelPick({
         aria-label={label}
         value={value}
         disabled={disabled}
-        onChange={(event) => onChange(event.target.value as FieldLevel)}
+        onChange={(event) => onChange(event.target.value as FieldLevel | 'inherit')}
       >
+        {inherit && <option value='inherit'>{inherit}</option>}
         {fieldLevels
           .filter((level) => !noHidden || level !== 'hidden')
           .map((level) => (
@@ -159,12 +164,17 @@ function RoleTypesTable() {
     ...rows.filter((row) => !ids.includes(row.type)),
     ...ids.map((id) => ({ ...ownOf(id), type: id, actions: change(shown(id)) })),
   ]
-  // A type's row with a field's level, or Other fields' with none, which gives a type that follows Every type its own
-  const withLevel = (id: string, field: string | undefined, level: FieldLevel) => {
+  // A type's row with a field's level, or with none, Other fields', which gives a type that follows Every type its own.
+  // A field set to inherit leaves the row's fields, so it follows Other fields again.
+  const withLevel = (id: string, field: string | undefined, level: FieldLevel | 'inherit') => {
+    if (level === 'inherit' && !ownOf(id)) return rows
     const row = ownOf(id) ?? { type: id, actions: every }
+    const { [field ?? '']: _, ...named } = row.fields ?? {}
     return [
       ...rows.filter((each) => each.type !== id),
-      field ? { ...row, fields: { ...row.fields, [field]: level } } : { ...row, otherFields: level },
+      !field
+        ? { ...row, otherFields: level as FieldLevel }
+        : { ...row, fields: level === 'inherit' ? named : { ...named, [field]: level } },
     ]
   }
   const toggled = (action: RoleAction, on: boolean) => (actions: Array<RoleAction>) =>
@@ -199,39 +209,58 @@ function RoleTypesTable() {
             const own = id === '*' || !!ownOf(id)
             const type = types.find((each) => each.id === id)
             const expanded = open.includes(id)
+            const row = ownOf(id)
+            const other = row?.otherFields ?? 'edit'
             const fieldsRow = type && expanded && (
               <tr key={`${id} fields`} className='cms-role-table__fields'>
                 <td colSpan={columns.length + 1}>
-                  <ul id={`role-fields-${id}`} className='cms-role-fields'>
-                    {[...type.fields, undefined].map((field) => {
-                      const name = field ? field.label : 'Other fields'
-                      return (
-                        <li key={field?.id ?? ''}>
-                          <span>
-                            {name}
-                            <span className='cms-role-table__note'>
-                              {field
-                                ? [
-                                    field.restricted && 'Restricted: hidden unless a role names it',
-                                    field.title && 'Its title, which names its entries, so never hidden',
-                                  ]
-                                    .filter(Boolean)
-                                    .join('. ')
-                                : 'Fields it doesn’t name, including fields added later'}
-                            </span>
-                          </span>
-                          <LevelPick
-                            label={`${name} on ${type.label}`}
-                            value={field ? ruledLevel(ownOf(id), field) : (ownOf(id)?.otherFields ?? 'edit')}
-                            inherited={!own}
-                            disabled={locked}
-                            noHidden={field?.title}
-                            onChange={(level) => set(withLevel(id, field?.id, level))}
-                          />
-                        </li>
-                      )
-                    })}
-                  </ul>
+                  <table id={`role-fields-${id}`} className='cms-role-fields'>
+                    <caption className='cms-visually-hidden'>{type.label}’s fields</caption>
+                    <thead>
+                      <tr>
+                        <th scope='col'>Field</th>
+                        <th scope='col'>Access</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {[...type.fields, undefined].map((field) => {
+                        const name = field ? field.label : 'Other fields'
+                        // What the field gets while the row doesn't name it, as grantsOf works it out
+                        const unnamed = field?.restricted ? 'hidden' : other
+                        const follows = field?.title && unnamed === 'hidden' ? 'read' : unnamed
+                        const note = field
+                          ? [
+                              field.restricted && 'Restricted: hidden unless a role names it',
+                              field.title && 'Its title, which names its entries, so never hidden',
+                            ]
+                              .filter(Boolean)
+                              .join('. ')
+                          : 'Fields it doesn’t name, including fields added later'
+                        return (
+                          <tr key={field?.id ?? ''} className={field ? undefined : 'cms-role-fields__other'}>
+                            <th scope='row'>
+                              {name}
+                              {note && <span className='cms-role-table__note'>{note}</span>}
+                            </th>
+                            <td>
+                              <LevelPick
+                                label={`${name} on ${type.label}`}
+                                value={field ? (row?.fields?.[field.id] ?? 'inherit') : other}
+                                inherit={
+                                  field &&
+                                  `${field.restricted ? 'Restricted' : 'Same as other fields'} (${levelLabels[follows]})`
+                                }
+                                inherited={!own}
+                                disabled={locked}
+                                noHidden={field?.title}
+                                onChange={(level) => set(withLevel(id, field?.id, level))}
+                              />
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
                   {!shown(id).some((action) => action === 'create' || action === 'update') && (
                     <p className='cms-role-table__note'>
                       Without Create or Update, this role's fields are read only at most, and without Read, hidden.

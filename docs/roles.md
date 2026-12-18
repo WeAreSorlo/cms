@@ -54,7 +54,7 @@ Everyone signed in reads the content types, sees who made and changed things, an
 
 ## Field rules
 
-A type's row can also say what people can do to each of its top-level fields: open the row's Fields, under its name, and pick Hidden, Read only or Edit for each, and for Other fields, which covers the fields the row doesn't name, fields added later included. A field inside a group, a repeater, blocks or rich text is ruled as part of the top-level field that holds it.
+A type's row can also say what people can do to each of its top-level fields: open the row's Fields, under its name, which lists each field with its access, and pick Hidden, Read only or Edit for a field, or Same as other fields, which shows what that gives and lets the field follow Other fields again. Other fields, the last row, covers the fields the row doesn't name, fields added later included. A field inside a group, a repeater, blocks or rich text is ruled as part of the top-level field that holds it.
 
 ```json
 {

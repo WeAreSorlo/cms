@@ -2778,31 +2778,46 @@ a.sorlo-button {
   cursor: pointer;
 }
 
-// A type's fields, opened under its row, each with what the role lets people do to it
-.cms-role-table__fields td {
+// A type's fields, opened under its row: a table of each field and what the role lets people do to it, then Other fields
+.cms-role-table__fields > td {
   text-align: left;
 }
 
-.cms-role-fields {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr));
-  gap: var(--sorlo-size-2) var(--sorlo-size-4);
-  margin: 0;
-  padding: 0;
-  list-style: none;
+.cms-role-table .cms-role-fields {
+  width: 100%;
+  border-collapse: collapse;
 
-  li {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sorlo-size-2);
-    font-size: var(--cms-text-sm);
-    line-height: var(--cms-leading-sm);
+  th,
+  td {
+    padding: var(--sorlo-size-2) 0;
+    text-align: left;
+    vertical-align: middle;
+    border-bottom: var(--sorlo-size-px) solid var(--cms-rule);
   }
 
-  .sorlo-input__select {
-    flex: none;
-    width: 9rem;
+  thead th {
+    padding-top: 0;
+    font-size: var(--cms-text-xs);
+    line-height: var(--cms-leading-xs);
+    font-weight: normal;
+    color: var(--cms-muted);
+  }
+
+  td {
+    width: 16rem;
+  }
+
+  tbody tr:last-child > * {
+    border-bottom: 0;
+  }
+
+  // Other fields, which covers the fields above that the row doesn't name, shaded as Every type is above
+  .cms-role-fields__other {
+    background: var(--cms-subtle);
+  }
+
+  .cms-role-fields__other > th {
+    padding-left: var(--sorlo-size-2);
   }
 }
 
