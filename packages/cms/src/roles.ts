@@ -1,7 +1,7 @@
 import { type ApiEnv, type Grants, adminRole, can, covers, grantsOf, may, userId } from './access'
 import { inputs, pickValues, validateServerValues } from './core'
 import { Database } from './db'
-import { type TypeGrant, areasWithNeeds, roleAreas, roleTypes, withNeeds } from './roleFields'
+import { type TypeGrant, areasWithNeeds, roleAreas, roleTypeOf, roleTypes, withNeeds } from './roleFields'
 import { roleSchema } from './schemas'
 import { createId } from './typeEditor'
 import type { ContentType } from './types'
@@ -12,9 +12,15 @@ import { Kysely, sql } from 'kysely'
 // Roles, which grant people what they can do: on types, and on the CMS's other areas. Admin is the CMS's own and can do
 // everything. People only make, change and give roles within what they can do themselves.
 
-// A role's grants from its form's values, each action and area with what it needs, in the order its page lists them
+// A role's grants from its form's values, each action and area with what it needs, in the order its page lists them,
+// and a type's field rules where it has any
 export const grantsFrom = (values: { types?: Array<TypeGrant>; areas?: Array<string> }) => ({
-  types: (values.types ?? []).map(({ type, actions }) => ({ type, actions: withNeeds(actions) as Array<string> })),
+  types: (values.types ?? []).map(({ type, actions, fields, otherFields }) => ({
+    type,
+    actions: withNeeds(actions) as Array<string>,
+    ...(fields && Object.keys(fields).length && { fields }),
+    ...(otherFields && otherFields !== 'edit' && { otherFields }),
+  })),
   areas: areasWithNeeds(values.areas ?? []),
 })
 
@@ -52,7 +58,7 @@ export function roleRoutes(db: Kysely<Database>, types: Map<string, ContentType>
   const app = new Hono<ApiEnv>()
 
   // Made for each request, since the type editor can change the types
-  const schema = () => roleSchema([...types.values()].map((type) => ({ id: type.id, label: type.label })))
+  const schema = () => roleSchema([...types.values()].map(roleTypeOf))
 
   // Every role, or the one with an id, Admin first, then by name, with the people who have each
   const roles = async (id?: string) => {

@@ -3,7 +3,7 @@ import { inputs, pickValues, validationError } from './core'
 import { Database, isUuid } from './db'
 import { allows, form, holdsOne, idsOf, isLink, media, relationship, shared, someField } from './fields'
 import { toMedia } from './media'
-import { Delivered, deliveredEntries, toEntry } from './query'
+import { Delivered, deliveredEntries, omitFields, toEntry } from './query'
 import type { ContentType } from './types'
 import { lexical } from '@sorlo/field-lexical/plugin'
 import { markdown } from '@sorlo/field-markdown/validation'
@@ -343,7 +343,7 @@ const among = (ids: Iterable<string>) => sql<SqlBool>`id = any(${[...ids]}::uuid
 
 // The entries and files with some IDs, as the delivery API returns them, each kind in one query. Entries are live
 // copies, or for a preview, drafts, and those it doesn't serve, such as unpublished or archived ones and those of
-// types the request can't read, are left out.
+// types the request can't read, are left out, as are the fields hidden names for each type.
 async function loadLinked(
   db: Kysely<Database>,
   origin: string,
@@ -351,6 +351,7 @@ async function loadLinked(
   mediaIds: Iterable<string>,
   draft: boolean,
   readable: Array<string>,
+  hidden: Record<string, Array<string>>,
 ) {
   const [entries, files] = [[...entryIds], [...mediaIds]]
   return {
@@ -364,7 +365,7 @@ async function loadLinked(
             // Entries of a type that's been removed stay in the database, but the API doesn't serve them
             .where(sql<SqlBool>`type = any(${readable}::text[])`)
             .execute()
-      ).map((row) => [row.id, toEntry(row)]),
+      ).map((row) => [row.id, toEntry({ ...row, values: omitFields(row.values, hidden[row.type]) })]),
     ),
     media: new Map(
       (files.length === 0 ? [] : await db.selectFrom('media').selectAll().where(among(files)).execute()).map((row) => [
@@ -406,8 +407,9 @@ export async function deliverValues(
   origin: string,
   entries: Iterable<Entry>,
   draft = false,
-  // The types whose entries links can show, by name
+  // The types whose entries links can show, by name, and the fields of each that they leave out
   readable = [...types.keys()],
+  hidden: Record<string, Array<string>> = {},
 ) {
   const delivering = [...entries].flatMap((entry) => {
     const fields = (types.get(entry.type)?.fields ?? []).filter((field) => someField([field], delivers))
@@ -425,7 +427,7 @@ export async function deliverValues(
       return value
     })
   }
-  const found: LinkedRecords = await loadLinked(db, origin, entryIds, mediaIds, draft, readable)
+  const found: LinkedRecords = await loadLinked(db, origin, entryIds, mediaIds, draft, readable, hidden)
   for (const { entry, fields } of delivering) {
     entry.values = {
       ...entry.values,
@@ -451,8 +453,9 @@ export async function resolveLinks(
   depth: number,
   maxLinks: number,
   draft = false,
-  // The types whose entries links can show, by name
+  // The types whose entries links can show, by name, and the fields of each that they leave out
   readable = [...types.keys()],
+  hidden: Record<string, Array<string>> = {},
 ) {
   // Each entry of a level, with how many places the reply shows it
   let level = entries.map((entry) => ({ entry, names: names as Array<string> | undefined, shown: 1 }))
@@ -485,10 +488,10 @@ export async function resolveLinks(
       )
     }
 
-    const found = await loadLinked(db, origin, entryIds.keys(), mediaIds, draft, readable)
+    const found = await loadLinked(db, origin, entryIds.keys(), mediaIds, draft, readable, hidden)
     const { entries: linked, media: files } = found
     // Linked entries are delivered as any is, such as with their rich text as HTML
-    await deliverValues(db, types, origin, linked.values(), draft, readable)
+    await deliverValues(db, types, origin, linked.values(), draft, readable, hidden)
 
     // The second swaps each ID for its record
     const swap =

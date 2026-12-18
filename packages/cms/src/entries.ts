@@ -2,13 +2,20 @@ import type { DeliveryOptions, Preview, VersionOptions } from '.'
 import {
   type Action,
   type ApiEnv,
+  type Grants,
   can,
+  canField,
+  fieldRefusal,
+  fieldsBelow,
+  hiddenFields,
   onlyPeople,
   origin,
   peopleFor,
   requestVia,
+  seesLink,
   typesFor,
   userId,
+  visibleTo,
   writeOf,
 } from './access'
 import { ContentMigrationFile, appliedMigrations, catchUp } from './content'
@@ -438,6 +445,48 @@ export interface SaveOptions {
   during?: (trx: Kysely<Database>, version: number) => Promise<void>
   // The site's hooks for the save, who it's by and where it came from. Without one, as for a dry run, none run.
   write?: Write
+  // Whose roles it keeps to field by field: a field they can't edit keeps what's stored, and a change to one refuses
+  // the save. Without it, as for the CMS's own writes, every field saves.
+  as?: Grants
+}
+
+// A field's value as a save picks it, alone, so conditions on other fields can't drop it
+const pickOne = (field: FieldSchema, value: unknown) =>
+  JSON.parse(JSON.stringify(pickValues([field], { [field.name]: value }, cmsInputs)[field.name] ?? null))
+
+// Values sent with every field a principal can't edit as stored, or left to its default on create, refusing with a 403
+// a value sent for one that differs from what's stored, so a field left out keeps its value and one sent as it is passes
+function keepLocked(as: Grants, type: ContentType, posted: unknown, existing?: EntryRow) {
+  const locked = fieldsBelow(as, type, 'edit')
+  if (!locked.length || !isObject(posted)) return posted
+  const kept = { ...posted }
+  for (const name of locked) {
+    const field = type.fields.find((each) => each.name === name)!
+    const stored = existing?.values[name]
+    if (Object.hasOwn(posted, name) && !isDeepStrictEqual(pickOne(field, posted[name]), pickOne(field, stored))) {
+      throw new HTTPException(403, { message: fieldRefusal(as, type, name, 'edit') })
+    }
+    if (existing && Object.hasOwn(existing.values, name)) kept[name] = stored
+    else delete kept[name]
+  }
+  return kept
+}
+
+// A report whose messages on fields a principal can't edit say so, since only someone whose roles let them can fix them
+function lockedReport(as: Grants | undefined, type: ContentType, report: ValidationReport): ValidationReport {
+  const locked = as ? fieldsBelow(as, type, 'edit') : []
+  const fields = Object.fromEntries(
+    Object.entries(report.fields).map(([name, field]) => [
+      name,
+      locked.includes(name) && !field.isValid
+        ? {
+            ...field,
+            messages: [...field.messages, "Your roles don't let you edit it, so someone whose roles do needs to."],
+          }
+        : field,
+    ]),
+  )
+  return { ...report, fields }
 }
 
 // What a dry run would have saved, thrown so its transaction takes every write back
@@ -581,7 +630,7 @@ export function entrySaver(
     publish: boolean,
     sent: (saved?: EntryRow) => { values: unknown; parentId: string | null },
     id?: string,
-    { via, newId, pendingForms, dryRun, before, during, write: hooked }: SaveOptions = {},
+    { via, newId, pendingForms, dryRun, before, during, write: hooked, as }: SaveOptions = {},
   ): Promise<
     | { id: string; version: number; report?: undefined }
     | { id?: undefined; version?: undefined; report: ValidationReport }
@@ -605,7 +654,8 @@ export function entrySaver(
         if (existing?.archived_at) throw new HTTPException(409, { message: archived })
         if (existing) await before?.(trx, existing)
 
-        const { values: posted, parentId } = sent(existing)
+        const { values: sentValues, parentId } = sent(existing)
+        const posted = as ? keepLocked(as, type, sentValues, existing) : sentValues
         const parent = parentId === null ? undefined : await checkParent(trx, type, parentId, existing?.id)
 
         // A draft can be unfinished, with required fields left empty, but a publish runs every check
@@ -613,7 +663,7 @@ export function entrySaver(
         const inputs = checkInputs(trx, type, existing?.id ?? null, parentId, publish, pendingForms)
         const mode = { allowIncomplete: !publish }
         report = await validateServerValues(type.fields, values, inputs, mode)
-        if (!report.isValid) return { report }
+        if (!report.isValid) return { report: lockedReport(as, type, report) }
 
         const status =
           existing && (await withStatus(trx).selectAll().where('id', '=', existing.id).executeTakeFirstOrThrow())
@@ -866,13 +916,15 @@ export function entryRoutes(
       if (error) return { id, status: error.status, message: error.message }
       const row = found.get(id.toLowerCase())
       const warnings = writes.get(id.toLowerCase())?.reply
-      return row
-        ? { id, status: 200, data: peopleFor(c, toAdminEntry(row)), ...warnings }
-        : { id, status: 404, message: notOfType }
+      return row ? { id, status: 200, data: shown(c, row), ...warnings } : { id, status: 404, message: notOfType }
     })
   }
 
   const find = (c: Context<ApiEnv>, id: string) => findEntry(c.var.db, types, id)
+
+  // An entry as the admin API replies it to the request, without what it can't see: the people behind it, and fields
+  const shown = (c: Context<ApiEnv>, row: StatusRow) =>
+    peopleFor(c, visibleTo(c.var.principal, types.get(row.type), toAdminEntry(row)))
 
   // An entry the request may take an action on, as its type's grants say
   const findFor = async (c: Context<ApiEnv>, id: string, action: Action) => {
@@ -884,7 +936,7 @@ export function entryRoutes(
   // The entry as it is now, or as a save left it, with the warnings the write's hooks added. Writes reply an entry as
   // a read with status=draft and values=stored does.
   const reply = async (c: Context<ApiEnv>, id: string, status: 200 | 201 = 200, write?: Write, row?: StatusRow) =>
-    c.json({ data: peopleFor(c, toAdminEntry(row ?? (await find(c, id)).row)), ...write?.reply }, status)
+    c.json({ data: shown(c, row ?? (await find(c, id)).row), ...write?.reply }, status)
 
   // Through the request's database, which for the CMS's own code can be a write's transaction
   const saverOf = (c: Context<ApiEnv>) => entrySaver(c.var.db, types, migrations, { keep })
@@ -945,6 +997,7 @@ export function entryRoutes(
     let row: StatusRow | undefined
     const saved = await saveEntry(type, userId(c), applied, publish, sent, id, {
       write,
+      as: c.var.principal,
       newId,
       via: requestVia(c),
       before: checkSave(c, version, publish),
@@ -956,6 +1009,13 @@ export function entryRoutes(
       },
     })
     return saved.report ? c.json(saved.report, 422) : reply(c, saved.id, id ? 200 : 201, write, row)
+  }
+
+  // The fields a read's with names, each one the request can see
+  const withOf = (c: Context<ApiEnv>, type: ContentType) => {
+    const resolving = parseWith(type, c.req.query(), delivery)
+    for (const name of resolving?.names ?? []) canField(c, type, name, 'read')
+    return resolving
   }
 
   // Which copy a read gives and how its values come: the live copy by default, or with status=draft the newest draft
@@ -973,7 +1033,7 @@ export function entryRoutes(
     const draft = status === 'draft'
     // Across types, the read keeps to those it may read
     can(c, draft ? 'entries.drafts' : 'entries.read', type)
-    const resolving = type && parseWith(type, c.req.query(), delivery)
+    const resolving = type && withOf(c, type)
     if (resolving && values === 'stored') throw new HTTPException(400, { message: 'with needs values=delivered.' })
     return { draft, stored: values === 'stored', resolving }
   }
@@ -988,12 +1048,27 @@ export function entryRoutes(
     rows: Array<Delivered>,
     { draft, stored, resolving }: ReturnType<typeof readOf>,
   ) => {
-    const found = rows.map((row) => (draft ? peopleFor(c, toAdminEntry(row as StatusRow)) : toEntry(row)))
+    // Fields it can't see go first, so neither delivery nor with reaches what they hold
+    const found = rows.map((row) =>
+      draft ? shown(c, row as StatusRow) : visibleTo(c.var.principal, types.get(row.type), toEntry(row)),
+    )
     if (stored) return found
     const names = readable(c, draft)
-    await deliverValues(c.var.db, types, origin(c), found, draft, names)
+    const hidden = hiddenFields(c.var.principal, types.values())
+    await deliverValues(c.var.db, types, origin(c), found, draft, names, hidden)
     return resolving
-      ? resolveLinks(c.var.db, types, origin(c), found, resolving.names, resolving.depth, maxLinks, draft, names)
+      ? resolveLinks(
+          c.var.db,
+          types,
+          origin(c),
+          found,
+          resolving.names,
+          resolving.depth,
+          maxLinks,
+          draft,
+          names,
+          hidden,
+        )
       : found
   }
 
@@ -1095,13 +1170,14 @@ export function entryRoutes(
         const write = writeOf(hooks, c, 'bulk')
         const saved = await saveEntry(type, userId(c), applied, publish, merged, id, {
           write,
+          as: c.var.principal,
           via: requestVia(c),
           before: checkSave(c, version, publish),
         })
         data.push(
           saved.report
             ? { id, status: 422, report: saved.report }
-            : { id, status: 200, data: peopleFor(c, toAdminEntry((await find(c, id)).row)), ...write.reply },
+            : { id, status: 200, data: shown(c, (await find(c, id)).row), ...write.reply },
         )
       } catch (error) {
         if (!(error instanceof HTTPException)) throw error
@@ -1269,7 +1345,8 @@ export function entryRoutes(
     const names = typesFor(c, action, named).map((type) => type.name)
     const { page, perPage } = pageOf(c.req.query(), c.var.queries.maxPerPage)
     const from = entriesFrom(c, read.draft).where(sql<SqlBool>`${sql.ref('type')} = any(${names})`)
-    const { data, pagination } = await searchEntries<Delivered>(from, text, page, perPage)
+    const hidden = hiddenFields(c.var.principal, named)
+    const { data, pagination } = await searchEntries<Delivered>(from, text, page, perPage, hidden)
     return c.json({ data: await shaped(c, data, read), pagination })
   })
 
@@ -1302,9 +1379,20 @@ export function entryRoutes(
     const { migrated, saveEntry } = saverOf(c)
     const applied = await migrated()
     const data: Array<Record<string, unknown>> = []
+    const changing = editable.filter((type) => type.drafts !== false)
+    const locked = Object.fromEntries(changing.map((type) => [type.name, fieldsBelow(c.var.principal, type, 'edit')]))
     const done = await replaceText(
       c.var.db,
-      { find: text, replace, types: editable.filter((type) => type.drafts !== false), left, ids, after },
+      {
+        find: text,
+        replace,
+        types: changing,
+        left,
+        ids,
+        after,
+        hidden: hiddenFields(c.var.principal, changing),
+        locked,
+      },
       async ({ row, type, after: change, count }) => {
         const write = writeOf(hooks, c)
         try {
@@ -1314,6 +1402,7 @@ export function entryRoutes(
           })
           const saved = await saveEntry(type, userId(c), applied, false, merged, row.id, {
             write,
+            as: c.var.principal,
             via: requestVia(c),
             before: checkSave(c, row.version, false),
           })
@@ -1321,7 +1410,7 @@ export function entryRoutes(
             data.push({ id: row.id, status: 422, report: saved.report })
             return false
           }
-          const entry = peopleFor(c, toAdminEntry((await find(c, row.id)).row))
+          const entry = shown(c, (await find(c, row.id)).row)
           data.push({ id: row.id, status: 200, data: entry, replaced: count, ...write.reply })
           return true
         } catch (error) {
@@ -1346,7 +1435,7 @@ export function entryRoutes(
     const type = row && types.get(row.type)
     if (!row || !type) throw new HTTPException(404)
     can(c, read.draft ? 'entries.drafts' : 'entries.read', type)
-    const resolving = parseWith(type, c.req.query(), delivery)
+    const resolving = withOf(c, type)
     if (resolving && read.stored) throw new HTTPException(400, { message: 'with needs values=delivered.' })
     const [data] = await shaped(c, [row], { ...read, resolving })
     return c.json({ data })
@@ -1475,8 +1564,11 @@ export function entryRoutes(
   app.get('/entries/:id/used-by', async (c) => {
     const { row } = await findFor(c, c.req.param('id'), 'entries.drafts')
     const names = readable(c, true)
-    const rows = (await usedBy(c.var.db, row.id)).filter((row) => names.includes(row.type))
-    return c.json({ data: rows.map((row) => peopleFor(c, toAdminEntry(row))) })
+    const rows = (await usedBy(c.var.db, row.id)).filter(
+      (row) =>
+        names.includes(row.type) && row.link_fields.some((id) => seesLink(c.var.principal, types.get(row.type)!, id)),
+    )
+    return c.json({ data: rows.map((row) => shown(c, row)) })
   })
 
   // Delete an archived entry for good, with its descendants, which are archived too, and its versions. Links from
@@ -1582,8 +1674,9 @@ export function entryRoutes(
 
   app.get('/entries/:id/versions/:number', async (c) => {
     can(c, 'people.read')
-    const { row } = await findFor(c, c.req.param('id'), 'entries.drafts')
-    return c.json({ data: await readVersion(c.var.db, migrations, row, numberOf(c.req.param('number'))) })
+    const { row, type } = await findFor(c, c.req.param('id'), 'entries.drafts')
+    const version = await readVersion(c.var.db, migrations, row, numberOf(c.req.param('number')))
+    return c.json({ data: visibleTo(c.var.principal, type, version) })
   })
 
   return app

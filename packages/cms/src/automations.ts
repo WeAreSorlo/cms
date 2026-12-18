@@ -13,6 +13,7 @@ import {
 import { Database, isUuid, uuidv7 } from './db'
 import { BothNamed, RunRow, listRuns, nameOf, parseRunQuery, personOf } from './query'
 import { affectedBy } from './relations'
+import { checkWithin } from './roles'
 import { automationSchema } from './schemas'
 import type { ContentType } from './types'
 import type { ConditionGroup } from '@sorlo/forms'
@@ -114,6 +115,14 @@ export function automationRoutes(db: Kysely<Database>, types: Map<string, Conten
   }
 
   const save = async (c: Context<ApiEnv>, existing?: AutomationRow) => {
+    // An automation sends content out of the CMS with no one behind it, as a key does, so saving one needs reading
+    // every type's entries and every field, restricted ones too
+    checkWithin(
+      c,
+      { allowed: new Set(['entries.read', 'entries.drafts'] as const) },
+      types,
+      "An automation can send every type's entries out of the CMS, every field included, so saving one needs reading them all.",
+    )
     const checked = await checkAutomation(db, types, await c.req.json().catch(() => ({})))
     if (checked.report) return c.json(checked.report, 422)
 

@@ -104,18 +104,57 @@ export const needing = (action: string) => [
     .map(([other]) => other),
 ]
 
+// What a role lets people do to one of a type's top-level fields: not see it, see it, or change it too
+export const fieldLevels = ['hidden', 'read', 'edit'] as const
+export type FieldLevel = (typeof fieldLevels)[number]
+export const levelLabels: Record<FieldLevel, string> = { hidden: 'Hidden', read: 'Read only', edit: 'Edit' }
+
+// A row of a role's table: what it lets people do to every type, *, or to one, and on one, to each top-level field by
+// id, with otherFields for those it doesn't name, edit if not given
 export interface TypeGrant {
   type: string
   actions: Array<RoleAction>
+  fields?: Record<string, FieldLevel>
+  otherFields?: FieldLevel
 }
+
+// A type as a role's table offers it: its id, its label and its top-level fields, which rules name by id
+export interface RoleType {
+  id: string
+  label: string
+  fields: Array<{ id: string; name: string; label: string; restricted: boolean; title: boolean }>
+}
+
+// Whether a field in a type file is restricted, which only a role naming it, or Admin, lets people see
+export const isRestricted = (field: object) => (field as { restricted?: unknown }).restricted === true
+
+export const roleTypeOf = (type: {
+  id: string
+  label: string
+  titleField?: string
+  fields: Array<{ id?: string; name: string; label?: string }>
+}): RoleType => ({
+  id: type.id,
+  label: type.label,
+  fields: type.fields.map((field) => ({
+    id: field.id ?? field.name,
+    name: field.name,
+    label: field.label || field.name,
+    restricted: isRestricted(field),
+    title: field.name === type.titleField,
+  })),
+})
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
-// The types a role's table offers, from its field's options: each type's id and label
-export const typesOf = (schema: InputSchema): Array<{ id: string; label: string }> => schema.options?.types ?? []
+// The types a role's table offers, from its field's options
+export const typesOf = (schema: InputSchema): Array<RoleType> => schema.options?.types ?? []
 
-// A role's rows for types: * for every type, or one of the site's types, each once, with actions from the columns
+const isLevel = (level: unknown): level is FieldLevel => fieldLevels.includes(level as FieldLevel)
+
+// A role's rows for types: * for every type, or one of the site's types, each once, with actions from the columns, and
+// on a type's row, levels for its top-level fields by id, where its title field can't be hidden
 export const roleTypes = {
   name: () => 'Role types',
   description: () => 'What a role lets people do to entries, on every type and on types that differ.',
@@ -123,24 +162,49 @@ export const roleTypes = {
   optionFields: () => [],
   validateValue: ((value, schema) => {
     const rows = value ?? []
-    const ids = new Set(['*', ...typesOf(schema).map((type) => type.id)])
+    const types = new Map(typesOf(schema).map((type) => [type.id, type]))
+    const fieldsSound = (row: Record<string, unknown>) => {
+      if (row.fields === undefined && row.otherFields === undefined) return true
+      const type = types.get(row.type as string)
+      if (!type || (row.otherFields !== undefined && !isLevel(row.otherFields))) return false
+      if (row.fields === undefined) return true
+      const ids = new Set(type.fields.map((field) => field.id))
+      return isObject(row.fields) && Object.entries(row.fields).every(([id, level]) => ids.has(id) && isLevel(level))
+    }
     const sound =
       Array.isArray(rows) &&
       rows.every(
         (row) =>
           isObject(row) &&
           typeof row.type === 'string' &&
-          ids.has(row.type) &&
+          (row.type === '*' || types.has(row.type)) &&
           Array.isArray(row.actions) &&
-          row.actions.every((action) => roleActions.includes(action as RoleAction)),
+          row.actions.every((action) => roleActions.includes(action as RoleAction)) &&
+          fieldsSound(row),
       )
-    if (!sound) return { isValid: false, messages: ['Choose actions from the table, for its types.'], value }
+    if (!sound) return { isValid: false, messages: ['Choose actions and fields from the table, for its types.'], value }
     if (new Set(rows.map((row: TypeGrant) => row.type)).size < rows.length) {
       return { isValid: false, messages: ['Each type can have one row.'], value }
     }
+    const hiddenTitle = (rows as Array<TypeGrant>).find((row) =>
+      types.get(row.type)?.fields.some((field) => field.title && row.fields?.[field.id] === 'hidden'),
+    )
+    if (hiddenTitle) {
+      const type = types.get(hiddenTitle.type)!
+      const title = type.fields.find((field) => field.title)!
+      return {
+        isValid: false,
+        messages: [`${title.label} on ${type.label} can't be hidden, since it names its entries everywhere.`],
+        value,
+      }
+    }
     return { isValid: true, messages: [], value: rows }
   }) as InputValidateValue,
-  typeValue: () => `Array<{ type: string; actions: Array<${roleActions.map((action) => `'${action}'`).join(' | ')}> }>`,
+  typeValue: () => {
+    const level = fieldLevels.map((level) => `'${level}'`).join(' | ')
+    const actions = roleActions.map((action) => `'${action}'`).join(' | ')
+    return `Array<{ type: string; actions: Array<${actions}>; fields?: Record<string, ${level}>; otherFields?: ${level} }>`
+  },
 }
 
 // A role's areas: the media library's and forms' cells, and the settings

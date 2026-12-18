@@ -940,6 +940,14 @@ a.sorlo-button {
   }
 }
 
+// A toast's second line, under what it says
+.cms-toast__detail {
+  display: block;
+  font-size: var(--cms-text-sm);
+  line-height: var(--cms-leading-sm);
+  color: var(--cms-muted);
+}
+
 .cms-dialog-actions {
   display: flex;
   flex-wrap: wrap;
@@ -2768,6 +2776,34 @@ a.sorlo-button {
   background: none;
   border: 0;
   cursor: pointer;
+}
+
+// A type's fields, opened under its row, each with what the role lets people do to it
+.cms-role-table__fields td {
+  text-align: left;
+}
+
+.cms-role-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr));
+  gap: var(--sorlo-size-2) var(--sorlo-size-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sorlo-size-2);
+    font-size: var(--cms-text-sm);
+    line-height: var(--cms-leading-sm);
+  }
+
+  .sorlo-input__select {
+    flex: none;
+    width: 9rem;
+  }
 }
 
 // A type that follows Every type, whose boxes show its ticks paler

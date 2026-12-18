@@ -21,7 +21,7 @@ The [SDK](sdk.md) makes the same requests, typed with types pulled from the CMS.
 
 ## API keys
 
-The API takes a key, sent as `Authorization: Bearer <key>`. Make one on the admin's API keys page, for people whose roles give it and who can read every type, under `sorlo start` too, or with `sorlo make:api-key`. Every key reads live entries and media, and its permissions, which the API calls `scopes`, add to that:
+The API takes a key, sent as `Authorization: Bearer <key>`. Make one on the admin's API keys page, for people whose roles give it and who can read every type and every field, under `sorlo start` too, or with `sorlo make:api-key`. Every key reads live entries and media, and its permissions, which the API calls `scopes`, add to that:
 
 | Permission | Flag        | What it adds                                                                                                               |
 | ---------- | ----------- | -------------------------------------------------------------------------------------------------------------------------- |

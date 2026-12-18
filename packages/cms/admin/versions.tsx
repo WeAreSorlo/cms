@@ -15,9 +15,9 @@ import {
   usePageView,
 } from './api'
 import { Change, compare, compareParent, diffLines, diffWords, linksOf, parentField, toJson } from './compare'
-import { Version, restoreOnOpen, viaText } from './entries'
+import { Version, askPartialRestore, restoreOnOpen, viaText } from './entries'
 import { useLinkNames } from './fields'
-import { usePermissions } from './permissions'
+import { ruledFields, usePermissions } from './permissions'
 import { Badge, Loading, Notice, PageHeader, Panel, StatusBadge, focusInvalid, useConfirm, useToast } from './ui'
 import Form, { FieldSchema, FormHandle } from '@sorlo/forms'
 import { Trash2 } from 'lucide-react'
@@ -179,7 +179,7 @@ export function VersionPage({ id, number, types }: { id: string; number: number;
   const [nameStart, setNameStart] = useState<{ name: string }>()
   const nameForm = useRef<FormHandle>(null)
   // Restoring, naming and deleting versions are saves, which only someone who can update the type makes
-  const { on } = usePermissions()
+  const { on, hidden, locked } = usePermissions()
   const nameArea = useRef<HTMLDivElement>(null)
   const [error, setError] = useState('')
   const [problem, setProblem] = useState('')
@@ -242,7 +242,8 @@ export function VersionPage({ id, number, types }: { id: string; number: number;
     const [was, is] = [older === undefined ? undefined : values[older], values[newer]]
     // A page's move comes first, as its parent picker does in the editor
     const moved = type!.structure === 'hierarchical' ? compareParent(was?.parentId, is.parentId) : []
-    return [...moved, ...compare(type!.fields, was?.values, is.values)]
+    // Only the fields the person can see, whose values the versions hold
+    return [...moved, ...compare(ruledFields(type!.fields, hidden(type!.name), []), was?.values, is.values)]
   }, [ready, older, newer])
   const linked = linksOf(changes ?? [])
   const links = useLinkNames(linked.entries, linked.files, linked.forms)
@@ -319,7 +320,9 @@ export function VersionPage({ id, number, types }: { id: string; number: number;
   }
 
   // Restoring puts the version's values in the entry's form, to save as its newest version, as Restore there does
-  const restore = () => {
+  // Someone who can't edit every field is asked first, as in the editor's history
+  const restore = async () => {
+    if (locked(entry.type).length && !(await askPartialRestore(confirm))) return
     restoreOnOpen(entry.id, version)
     location.hash = editor
   }

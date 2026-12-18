@@ -58,6 +58,8 @@ Each content type is a JSON file in the site project's `schema/types` folder, na
 | `listColumns`       | Optional, the top-level fields the admin's lists show                                                                                |
 | `fields`            | A Sorlo Forms schema. Every field and flexible layout needs an `id`, such as `fld_k3x9q2mz`                                          |
 
+A top-level field can also be `"restricted": true`, which hides it from everyone but Admin and the [roles](roles.md#field-rules) whose row for the type names it, in the admin, the assistant and MCP alike. API keys still deliver it, since the site's types describe it, so it hides a field from people, not from the site. The type editor's field settings have a Restricted toggle for it. Only top-level fields can be restricted, as roles rule only those.
+
 ## Lists
 
 Each type's list in the admin has a panel beside it with New, Bulk edit and Archive for the [ticked entries](bulk-editing.md), and a link to the archive, a search on the title field, and Filter, the Sorlo Forms conditions input over the type's fields, those inside groups listed after their group, as "SEO › Title". The search and the filter stay in the URL, as in `#/types/blog?search=lamp`, so a link shares them. They become the list API's `where`, where contains, does not contain and starts with ignore case, equals heeds it, and a checkbox's contains finds one choice exactly. A rule the API can't express is left out, and the list says so. A search or filter on a hierarchical type lists the pages that match, rather than the tree. The Media page has the same, beside its type filter, over names, alt text, captions, MIME types, dimensions and upload dates.

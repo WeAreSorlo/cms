@@ -1,5 +1,5 @@
 import { MediaOptions, Storage, defaultMediaTypes } from '.'
-import { type ApiEnv, allow, can, may, origin, peopleFor, userId, writeOf } from './access'
+import { type ApiEnv, allow, can, may, origin, peopleFor, seesLink, userId, visibleTo, writeOf } from './access'
 import { download, webhookNetworks } from './actions'
 import { inputs, pickValues, validateServerValues } from './core'
 import { Database, isUuid, transaction, uuidv7 } from './db'
@@ -417,11 +417,19 @@ export function mediaRoutes(
     return c.json({ data: shown(c, updated), ...write.reply })
   })
 
-  // The entries that link to the file, of the types whose drafts the request may read
+  // The entries that link to the file, of the types whose drafts the request may read, through fields it can see
   app.get('/v1/media/:id/used-by', allow('entries.drafts'), async (c) => {
     const row = await findMedia(c.var.db, c.req.param('id'))
-    const rows = (await usedBy(c.var.db, row.id)).filter((row) => may(c.var.principal, 'entries.drafts', row.type))
-    return c.json({ data: rows.map((row) => peopleFor(c, toAdminEntry(row))) })
+    const { principal, queries } = c.var
+    const rows = (await usedBy(c.var.db, row.id)).flatMap((row) => {
+      const type = queries.types.get(row.type)
+      // An entry of a removed type has no fields to rule, so it shows as it did before field rules
+      const sees =
+        may(principal, 'entries.drafts', row.type) &&
+        (!type || row.link_fields.some((id) => seesLink(principal, type, id)))
+      return sees ? [peopleFor(c, visibleTo(principal, type, toAdminEntry(row)))] : []
+    })
+    return c.json({ data: rows })
   })
 
   // Deletes the file with its row. A file that can't be deleted keeps its row, so deleting it can be tried again.

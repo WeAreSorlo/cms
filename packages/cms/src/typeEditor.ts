@@ -2,7 +2,7 @@ import { type ApiEnv, can } from './access'
 import { appliedMigrations, loadContentMigrations } from './content'
 import { inputs, pickValues, validateServerValues } from './core'
 import type { Database } from './db'
-import { collapseUses, expandFields, isUse, someField, usesOf } from './fields'
+import { collapseUses, expandFields, isUse, mapFields, someField, usesOf } from './fields'
 import { diffTypes, makeMigration } from './makeMigration'
 import { groupSchema, typeSchema } from './schemas'
 import { ContentType, SharedGroup, checkGroup, checkType, cycleOf, cycleProblem, loadSchema } from './types'
@@ -73,10 +73,18 @@ const entries = (count: number) => (count === 1 ? 'an entry' : `${count.toLocale
 
 const gone = (name: string) => `${name} was renamed or deleted since it was opened. Open it again.`
 
+const isObject = (value: unknown) => typeof value === 'object' && value !== null && !Array.isArray(value)
+
 // A type as the type editor's save writes it, from its settings and fields as the editor sends them: in the order the
 // type files have them, leaving out empty settings. A new one gets id, or one of its own.
 export function typeFrom(body: any, old?: { id: string }, id?: string) {
-  const fields = Array.isArray(body?.fields) ? body.fields : []
+  // Only a top-level field can be restricted, which its file says only when it is
+  const fields = (Array.isArray(body?.fields) ? body.fields : []).map((field: any) => {
+    if (!isObject(field)) return field
+    const { restricted, ...rest } = field
+    const inside = mapFields([rest as FieldSchema], ({ restricted, ...each }: any) => each)[0]
+    return restricted === true ? { ...inside, restricted } : inside
+  })
   const schema = typeSchema(fields)
   const settings = pickValues(schema, body ?? {}, settingsInputs)
   const type: ContentType = JSON.parse(

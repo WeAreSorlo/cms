@@ -190,14 +190,24 @@ export interface RoleRef {
 // and deletes for good
 export type RoleAction = 'create' | 'read' | 'update' | 'delete' | 'publish'
 
+// What a role lets people do to one of a type's top-level fields
+export type FieldLevel = 'hidden' | 'read' | 'edit'
+
 // What a role grants: actions on types, by a type's id or * for every type, including those added later, where a row
-// for one type replaces * for it, and the CMS's other areas. Admin is the CMS's own and can do everything.
+// for one type replaces * for it, and the CMS's other areas. Admin is the CMS's own and can do everything. A row for
+// one type can give its top-level fields levels by field id, with otherFields, edit if not given, for the rest, except
+// restricted fields, which only a row naming them shows.
 export interface Role {
   id: string
   name: string
   description: string
   builtIn: boolean
-  types: Array<{ type: string; actions: Array<RoleAction> }>
+  types: Array<{
+    type: string
+    actions: Array<RoleAction>
+    fields?: Record<string, FieldLevel>
+    otherFields?: FieldLevel
+  }>
   areas: Array<string>
   // Who has it, those not removed
   people: Array<PersonRef>
@@ -213,6 +223,9 @@ export interface Session extends SignedIn {
     areas: Array<string>
     // By each type's name
     types: Record<string, Array<RoleAction>>
+    // The top-level fields of the types they read that they get less of than their actions allow, by type name, then
+    // field name
+    fields: Record<string, Record<string, Exclude<FieldLevel, 'edit'>>>
   }
 }
 

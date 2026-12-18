@@ -37,7 +37,7 @@ export type * from './records'
 export interface RoleChanges {
   name: string
   description?: string
-  types?: Array<{ type: string; actions: Array<RoleAction> }>
+  types?: Role['types']
   areas?: Array<string>
 }
 

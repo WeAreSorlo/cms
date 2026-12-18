@@ -34,10 +34,12 @@ export function SearchPage({ query, types }: { query: string; types: Map<string,
   const confirm = useConfirm()
   const toast = useToast()
   usePageView(null)
-  // Search goes through the types the person can read, and Replace, which saves drafts, the ones they can update
-  const { on } = usePermissions()
+  // Search goes through the types the person can read, and Replace, which saves drafts, the ones they can update, each
+  // through the fields their roles let them see, and for Replace, change
+  const { on, locked } = usePermissions()
   const readable = [...types.values()].filter((type) => on(type.name, 'read'))
   const updates = readable.some((type) => on(type.name, 'update'))
+  const ruled = readable.some((type) => on(type.name, 'update') && locked(type.name).length)
 
   const schema = useMemo<Array<FieldSchema>>(
     () => [
@@ -104,7 +106,8 @@ export function SearchPage({ query, types }: { query: string; types: Map<string,
       body:
         `Each entry whose text holds “${text}” exactly as written, capitals included, gets a new draft with ` +
         `${replace ? `“${replace}”` : 'nothing'} in its place. What's live stays as it is until each is published, ` +
-        'and types without drafts are left out.',
+        'and types without drafts are left out' +
+        (ruled ? ', as are the fields your roles don’t let you edit.' : '.'),
       action: 'Replace',
     })
     if (!asked) return

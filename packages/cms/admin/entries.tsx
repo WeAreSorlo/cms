@@ -36,7 +36,7 @@ import {
   whereOf,
 } from './lists'
 import { UsedBy } from './media'
-import { readOnly, usePermissions } from './permissions'
+import { readOnly, ruledFields, usePermissions, without } from './permissions'
 import {
   Badge,
   EmptyState,
@@ -218,8 +218,10 @@ interface Result {
 // with a search over the title field and a filter over the other fields, in the URL's query. Entries ticked here, as
 // many as the list holds, can be bulk edited a hundred at a time, archived, or in the archive, restored.
 export function EntryList({ type, archived = false, query }: { type: ContentType; archived?: boolean; query: string }) {
-  // What the person's roles let them do to the type's entries, whose buttons show only then
-  const { on } = usePermissions()
+  // What the person's roles let them do to the type's entries, whose buttons show only then, and the fields they can't
+  // see, which no column, filter or sort shows
+  const { on, hidden } = usePermissions()
+  const hiddenFields = hidden(type.name)
   const [rows, setRows] = useState<ReturnType<typeof tree>>()
   const [pagination, setPagination] = useState<Pagination>()
   const [sort, setSort] = useState<{ name: string; direction: 'asc' | 'desc' }>()
@@ -241,7 +243,10 @@ export function EntryList({ type, archived = false, query }: { type: ContentType
   const toast = useToast()
   const list = useListQuery(query)
   const { page, setPage } = list
-  const fields = useMemo(() => entryFields(type.fields), [type])
+  const fields = useMemo(
+    () => entryFields(type.fields.filter((field) => !hiddenFields.includes(field.name))),
+    [type, hiddenFields.join()],
+  )
   const titleField = type.fields.find((field) => field.name === type.titleField)
   const search = list.params.get('search')?.trim()
   const { where, left } = whereOf(
@@ -257,16 +262,18 @@ export function EntryList({ type, archived = false, query }: { type: ContentType
   const statuses = !archived && type.drafts !== false
   const singular = type.singular ?? type.label
 
-  const columns = (type.listColumns ?? [type.titleField ?? type.fields[0]?.name]).map((name) => {
-    const field = type.fields.find((field) => field.name === name)
-    return {
-      name,
-      field,
-      label: field?.label ?? name,
-      number: field?.type === 'number' || field?.type === 'range',
-      sortable: !ordered && !!field && sortable.has(field.type),
-    }
-  })
+  const columns = (type.listColumns ?? [type.titleField ?? type.fields[0]?.name])
+    .filter((name) => !hiddenFields.includes(name))
+    .map((name) => {
+      const field = type.fields.find((field) => field.name === name)
+      return {
+        name,
+        field,
+        label: field?.label ?? name,
+        number: field?.type === 'number' || field?.type === 'range',
+        sortable: !ordered && !!field && sortable.has(field.type),
+      }
+    })
 
   // A slow reply to an earlier search mustn't replace a newer one
   const loads = useRef(0)
@@ -814,6 +821,16 @@ export function Versions({
   )
 }
 
+// Asks someone whose roles keep them from editing some of a type's fields whether to restore a version's other fields,
+// since restoring leaves those as they are. It can't tell whether a version differs in a field hidden from them, so it
+// says what restoring does rather than what changed.
+export const askPartialRestore = (confirm: ReturnType<typeof useConfirm>) =>
+  confirm({
+    title: "Some fields won't be restored",
+    body: 'You can only restore fields you have permission to edit. All other fields will remain unchanged.',
+    action: 'Restore permitted fields',
+  })
+
 // A version to put in the form when its entry's editor opens next, from Restore on the version's page
 let restoreNext: { entryId: string; version: Version } | undefined
 // The warnings a new entry's first save came back with, which its editor shows once it opens
@@ -824,8 +841,10 @@ export const restoreOnOpen = (entryId: string, version: Version) => (restoreNext
 // versions
 export function EntryEditor({ type, entry: loaded }: { type: ContentType; entry?: Entry }) {
   const form = useRef<FormHandle>(null)
-  // What the person's roles let them do to the type's entries, whose buttons show only then
-  const { on } = usePermissions()
+  // What the person's roles let them do to the type's entries, whose buttons show only then, and to its fields
+  const { on, hidden, locked } = usePermissions()
+  const hiddenFields = hidden(type.name)
+  const lockedFields = locked(type.name)
   // The primary button at the top of the panel, Publish, Save or Restore, where focus goes once the button it
   // replaces goes, such as Unpublish, which only a live entry has
   const primaryButton = useRef<HTMLButtonElement>(null)
@@ -851,8 +870,9 @@ export function EntryEditor({ type, entry: loaded }: { type: ContentType; entry?
   const [parents, setParents] = useState<ReturnType<typeof tree>>([])
   const [versions, setVersions] = useState<Array<Version>>([])
   const [usedBy, setUsedBy] = useState<Array<Entry>>([])
-  // The version in the form, and whether the page kept its own parent, since the version's can't take it back
-  const [restoring, setRestoring] = useState<{ number: number; parentKept: boolean }>()
+  // The version in the form, whether the page kept its own parent, since the version's can't take it back, and whether
+  // only the fields the person can edit came from it
+  const [restoring, setRestoring] = useState<{ number: number; parentKept: boolean; partial: boolean }>()
   const [problem, setProblem] = useState('')
   // The site's hooks' warnings from the last action, which saved anyway
   const [warned, setWarned] = useState<Array<string>>(() => {
@@ -965,7 +985,8 @@ export function EntryEditor({ type, entry: loaded }: { type: ContentType; entry?
     act(publish ? 'publish' : 'save', async () => {
       const checked = form.current!.validate({ allowIncomplete: drafts && !publish })
       if (!checked.isValid) return showInvalid(publish, checked)
-      const body = { values, parentId, publish }
+      // Fields the person can't edit stay as they're stored
+      const body = { values: without(values, lockedFields), parentId, publish }
       const at = edits.current
       try {
         const reply = entry ? await cms.entry(entry.id).save(body) : await cms.entries(type.name).create(body)
@@ -974,7 +995,8 @@ export function EntryEditor({ type, entry: loaded }: { type: ContentType; entry?
         // A save that changes nothing leaves the entry as it was, and a publish of what's live publishes nothing
         const changed =
           !entry || reply.data.updatedAt !== entry.updatedAt || reply.data.publishedAt !== entry.publishedAt
-        toast(!changed ? 'No changes' : publish ? 'Published' : 'Saved')
+        if (changed && restoring?.partial) toast('Version partially restored', 'Restricted fields remain unchanged.')
+        else toast(!changed ? 'No changes' : publish ? 'Published' : 'Saved')
         if (!entry) {
           warnedNext = { entryId: reply.data.id, lines }
           return void (location.hash = `#/entries/${reply.data.id}`)
@@ -1017,17 +1039,24 @@ export function EntryEditor({ type, entry: loaded }: { type: ContentType; entry?
     })
 
   // Put an old version's values in the form, and a page's parent in its picker, for saving as the newest version. A
-  // parent archived, deleted or moved under the page since can't take it back, so then the page keeps its own.
-  const restoreVersion = (version: Version) =>
-    act('version', async () => {
+  // parent archived, deleted or moved under the page since can't take it back, so then the page keeps its own. Fields
+  // the person can't edit keep their current values, once they say to go ahead, unless the version's page asked.
+  const restoreVersion = async (version: Version, asked = false) => {
+    const partial = lockedFields.length > 0
+    if (partial && !asked && !(await askPartialRestore(confirm))) return
+    await act('version', async () => {
       const { values, parentId: was } = await cms.entry(entry!.id).versions.get(version.number)
-      show(values)
+      const current = Object.fromEntries(
+        lockedFields.flatMap((name) => (name in entry!.values ? [[name, entry!.values[name]]] : [])),
+      )
+      show({ ...without(values, lockedFields), ...current })
       const kept =
         hierarchical && was !== null && !tree(await allEntries(type), entry!.id).some((row) => row.entry.id === was)
       if (hierarchical) showParent(kept ? entry!.parentId : was)
-      setRestoring({ number: version.number, parentKept: kept })
+      setRestoring({ number: version.number, parentKept: kept, partial })
       touched.current = true
     })
+  }
 
   const discard = () => {
     show(entry!.values)
@@ -1040,7 +1069,7 @@ export function EntryEditor({ type, entry: loaded }: { type: ContentType; entry?
   useEffect(() => {
     const next = restoreNext
     restoreNext = undefined
-    if (entry && next?.entryId === entry.id) restoreVersion(next.version)
+    if (entry && next?.entryId === entry.id) restoreVersion(next.version, true)
   }, [])
 
   // Archiving swaps the panel's buttons for Restore and Delete for good, and restoring swaps them back, so once the page
@@ -1093,8 +1122,11 @@ export function EntryEditor({ type, entry: loaded }: { type: ContentType; entry?
   const saves = on(type.name, entry ? 'update' : 'create') && (drafts || on(type.name, 'publish'))
   const publishes = saves && on(type.name, 'publish')
   const archives = on(type.name, 'delete')
-  // Someone who can only read gets every field read only
-  const fieldsShown = useMemo(() => readOnly(type.fields, !saves), [type.fields, saves])
+  // Someone who can only read gets every field read only, and fields their roles hide stay out
+  const fieldsShown = useMemo(
+    () => readOnly(ruledFields(type.fields, hiddenFields, lockedFields), !saves),
+    [type.fields, saves, hiddenFields.join(), lockedFields.join()],
+  )
   const parentShown = useMemo(() => readOnly(parentSchema, !saves), [parentSchema, saves])
 
   // Opens the saved draft on the site in a new tab, through the CMS, which works out its address as the tab opens
@@ -1125,7 +1157,9 @@ export function EntryEditor({ type, entry: loaded }: { type: ContentType; entry?
         ))}
         {restoring && (
           <Notice>
-            Version {restoring.number} is in the form. Save to restore it.
+            {restoring.partial
+              ? `Version ${restoring.number}'s permitted fields are in the form. Save to restore them. Restricted fields remain unchanged.`
+              : `Version ${restoring.number} is in the form. Save to restore it.`}
             {restoring.parentKept &&
               ' Its parent has been archived, deleted or moved under this page since, so the page stays where it is.'}{' '}
             <button type='button' className='sorlo-button' onClick={discard}>
@@ -1245,7 +1279,7 @@ export function EntryEditor({ type, entry: loaded }: { type: ContentType; entry?
                 versions={versions}
                 entry={entry}
                 drafts={drafts}
-                onRestore={saves ? restoreVersion : undefined}
+                onRestore={saves ? (version) => restoreVersion(version) : undefined}
               />
             )}
             <UsedBy entries={usedBy} types={types} />

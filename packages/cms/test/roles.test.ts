@@ -133,6 +133,7 @@ test("a role's every-type grant covers types added later, and its row for one ty
         authors: ['read'],
         podcasts: ['read', 'update'],
       },
+      fields: {},
     })
     // A role that names its types gets none it doesn't name
     const blogOnly = await person('Blythe', [await makeRole('Blog only', [{ type: 'typ_blog', actions: ['read'] }])])
@@ -359,7 +360,7 @@ test('a role gives each type one row, and a name no other role has', async () =>
   const drafts = await call('POST', '/roles', ada, { name: 'Drafts', types: [{ type: '*', actions: ['drafts'] }] })
   expect(drafts.body.fields.types).toEqual({
     isValid: false,
-    messages: ['Choose actions from the table, for its types.'],
+    messages: ['Choose actions and fields from the table, for its types.'],
   })
   const taken = await call('POST', '/roles', ada, { name: 'editor', types: [] })
   expect(taken.status).toBe(422)

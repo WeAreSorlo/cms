@@ -82,6 +82,12 @@ export type Delivered = Pick<
   'id' | 'type' | 'slug' | 'uri' | 'parent_id' | 'position' | 'values' | 'created_at' | 'updated_at'
 > & { published_at: Date | null }
 
+// Values without some top-level fields, by name, such as those a request can't see
+export const omitFields = <T extends Record<string, any>>(values: T, names: ReadonlyArray<string> = []): T =>
+  names.length && values
+    ? (Object.fromEntries(Object.entries(values).filter(([name]) => !names.includes(name))) as T)
+    : values
+
 // An entry as the delivery API returns it
 export const toEntry = (row: Delivered) => ({
   id: row.id,
@@ -123,8 +129,10 @@ export interface Queries {
   types: Map<string, ContentType>
   maxDepth: number
   maxPerPage: number
-  // Whether the request may read a type's entries, live or drafts, which links reach only where it may
+  // Whether the request may read a type's entries, live or drafts, which links reach only where it may, and a type's
+  // top-level field, which filters and sorts name only where it can
   readable?: (type: string, draft: boolean) => boolean
+  visible?: (type: string, field: string) => boolean
 }
 
 // What filters and sorts can name: properties, with their columns and the values they hold, and for entries, the
@@ -304,6 +312,13 @@ function target(subject: Subject, field: unknown): Target {
 
   const names = typeof field === 'string' && field.startsWith('values.') ? field.slice('values.'.length) : undefined
   for (const type of (names && types) || []) {
+    const [top] = names!.split('.')
+    const schema = type.fields.find((item) => item.name === top)
+    if (schema && subject.queries?.visible && !subject.queries.visible(type.name, top)) {
+      throw new HTTPException(403, {
+        message: `Your roles don't let you read ${schema.label || top} on ${type.label}, which ${named(subject, field)} names.`,
+      })
+    }
     const found = walk(subject, type.fields, names!.split('.'), [], field as string)
     if (found) return found
   }
@@ -561,11 +576,19 @@ function clauseSql(eb: ExpressionBuilder<any, any>, subject: Subject, clause: Cl
 export const isSaved = (eb: ExpressionBuilder<Database, 'entries'>) =>
   eb.exists(eb.selectFrom('entry_versions').select('entry_id').whereRef('entry_versions.entry_id', '=', 'entries.id'))
 
-// The entries whose relationship or media fields link to an entry or media file, archived ones included
+// The entries whose relationship or media fields link to an entry or media file, archived ones included, each with the
+// ids of the fields that hold its links to it
 // shortcut: every one of them, page it when sites link one file from thousands of entries
 export const usedBy = (db: Kysely<Database>, id: string) =>
   withStatus(db)
     .selectAll()
+    .select(
+      sql<
+        Array<string>
+      >`array(select field_id from entry_relations link where link.entry_id = entries.id and link.target_id = ${id})`.as(
+        'link_fields',
+      ),
+    )
     .where('id', 'in', db.selectFrom('entry_relations').select('entry_id').where('target_id', '=', id))
     .orderBy('updated_at', 'desc')
     .execute()
@@ -610,23 +633,35 @@ export async function entryIds(from: SelectQueryBuilder<any, any, {}>, type: Con
   return rows.length > max ? null : rows.map((row: { id: string }) => row.id)
 }
 
-// Whether an entry has a text value that holds some text, case-insensitive, in any field at any depth.
-// jsonb_path_query walks every value once, arrays included.
+// Whether an entry has a text value that holds some text, case-insensitive, in any field at any depth, leaving out the
+// top-level fields named for its type in skip, such as those the request can't see. jsonb_path_query walks every value
+// once, arrays included.
 // shortcut: reads every entry's values, add a search index when sites have thousands of entries
-export const mentions = (text: string) =>
-  sql<SqlBool>`exists (
-    select 1 from jsonb_path_query(${sql.ref('values')}, 'strict $.**') as found (value)
+export const mentions = (text: string, skip: Record<string, Array<string>> = {}) => {
+  const skipping = Object.entries(skip).filter(([, names]) => names.length)
+  const values = skipping.length
+    ? sql`case ${sql.join(
+        skipping.map(
+          ([type, names]) => sql`when ${sql.ref('type')} = ${type} then ${sql.ref('values')} - ${names}::text[]`,
+        ),
+        sql` `,
+      )} else ${sql.ref('values')} end`
+    : sql.ref('values')
+  return sql<SqlBool>`exists (
+    select 1 from jsonb_path_query(${values}, 'strict $.**') as found (value)
     where jsonb_typeof(value) = 'string' and value #>> '{}' ilike ${anywhere(text)}
   )`
+}
 
-// One page of the entries that mention some text, the most recently edited first
+// One page of the entries that mention some text, outside the fields skip names, the most recently edited first
 export const searchEntries = <Row>(
   from: SelectQueryBuilder<any, any, {}>,
   text: string,
   page: number,
   perPage: number,
+  skip?: Record<string, Array<string>>,
 ) =>
-  paginate<Row>(from.where(mentions(text)), {
+  paginate<Row>(from.where(mentions(text, skip)), {
     where: [],
     order: { updatedAt: 'desc' },
     page,

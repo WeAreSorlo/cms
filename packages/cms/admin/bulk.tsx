@@ -5,7 +5,7 @@ import { same } from './compare'
 import { CellText, FieldValue } from './entries'
 import { useInputs, useLinkNames } from './fields'
 import { hundredOf, ticksOf } from './lists'
-import { usePermissions } from './permissions'
+import { ruledFields, usePermissions } from './permissions'
 import {
   Badge,
   Dialog,
@@ -363,8 +363,9 @@ export function Grid({
   onChange: (index: number, path: Array<string>, value: unknown) => void
 }) {
   const table = useRef<HTMLTableElement>(null)
-  // Cells open for editing only for someone whose roles let them update the type
-  const updates = usePermissions().on(type.name, 'update')
+  // Cells open for editing only for someone whose roles let them update the type, and its fields
+  const { on, hidden, locked } = usePermissions()
+  const updates = on(type.name, 'update')
   const cmsInputs = useInputs()
   // A cell edits Markdown as long text, since the grid's keys and widths have no room for its toolbar and preview
   const inputs = useMemo(
@@ -372,7 +373,8 @@ export function Grid({
     [cmsInputs],
   )
   const links = useLinks(rows, columns)
-  const every = useMemo(() => columnsOf(type.fields), [type])
+  const ruled = [hidden(type.name), locked(type.name)] as const
+  const every = useMemo(() => columnsOf(ruledFields(type.fields, ...ruled)), [type, ruled.join()])
   const [active, setActive] = useState<[number, number]>([0, 0])
   const [editing, setEditing] = useState<Editing>()
   const last = columns.length
@@ -719,8 +721,9 @@ export function BulkEditor({ type, ids }: { type: ContentType; ids: Array<string
   )
   const toast = useToast()
   const confirm = useConfirm()
-  // Saving, and without drafts, publishing too, only for someone whose roles let them
-  const { on } = usePermissions()
+  // Saving, and without drafts, publishing too, only for someone whose roles let them, with the columns of the fields
+  // they can see, read only where they can't change them
+  const { on, hidden, locked } = usePermissions()
   const saves = on(type.name, 'update') && (type.drafts !== false || on(type.name, 'publish'))
   const inputs = useAllInputs()
   const area = useRef<HTMLDivElement>(null)
@@ -728,7 +731,8 @@ export function BulkEditor({ type, ids }: { type: ContentType; ids: Array<string
   const [ticked] = useState(() => [...ticksOf(type.name).ticked])
   const pages = hundredOf(ticked, ids)
   const { rows, setRows, check, change } = useRows(type)
-  const every = useMemo(() => columnsOf(type.fields), [type])
+  const ruled = [hidden(type.name), locked(type.name)] as const
+  const every = useMemo(() => columnsOf(ruledFields(type.fields, ...ruled)), [type, ruled.join()])
   const [chosen, choose] = useChosenColumns(type, every)
   const columns = useMemo(() => every.filter((column) => chosen.includes(column.key)), [every, chosen])
   const [error, setError] = useState('')

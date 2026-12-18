@@ -1,8 +1,17 @@
 import { Database } from './db'
+import { someField } from './fields'
 import { type HookSource, type Run, type SiteHooks, Write } from './hooks'
 import { hashToken } from './passwords'
-import type { Queries } from './query'
-import { type RoleAction, areaActions, roleActions } from './roleFields'
+import { type Queries, omitFields } from './query'
+import {
+  type FieldLevel,
+  type RoleAction,
+  type TypeGrant,
+  areaActions,
+  fieldLevels,
+  isRestricted,
+  roleActions,
+} from './roleFields'
 import type { ContentType } from './types'
 import { markActive, sessionCookie } from './users'
 import { Context, MiddlewareHandler } from 'hono'
@@ -84,6 +93,8 @@ export const adminRole = 'rol_admin'
 export interface Access {
   types: ReadonlyMap<string, ReadonlySet<EntryAction>>
   other: ReadonlySet<EntryAction>
+  // Each type's top-level fields that its roles give less than edit, by type name, then field name
+  fields: ReadonlyMap<string, ReadonlyMap<string, FieldLevel>>
 }
 
 // The most a principal can do, and for a person, what they can do to each type. With no access, allowed's entry
@@ -95,12 +106,26 @@ export interface Grants {
 
 export interface RoleGrants {
   id: string
-  types: Array<{ type: string; actions: Array<string> }>
+  types: Array<Omit<TypeGrant, 'actions'> & { actions: Array<string> }>
   areas: Array<string>
 }
 
+// A field level's place, from hidden to edit, with any other the CMS doesn't know as hidden
+const rank = (level: unknown) => Math.max(0, fieldLevels.indexOf(level as FieldLevel))
+
+// The most a type's actions let a field be: edit with Create or Update, read with Read, and otherwise hidden
+const mostOf = (actions: ReadonlyArray<EntryAction>) =>
+  actions.includes('entries.create') || actions.includes('entries.update')
+    ? 2
+    : actions.includes('entries.read') || actions.includes('entries.drafts')
+      ? 1
+      : 0
+
 // What a person's roles let them do together: each grant's union. Within one role, a grant on a type replaces its grant
-// on every type, *. Actions and areas the CMS doesn't know, such as ones a newer version took away, are left out.
+// on every type, *. Actions and areas the CMS doesn't know, such as ones a newer version took away, are left out. Each
+// top-level field gets the highest level any role gives it, after each role's actions cap it, so a role that only reads
+// can't unlock a field another role keeps read only. A restricted field is only seen through a row naming it, and a
+// type's title field, which names its entries everywhere, is never hidden from someone who reads them.
 export function grantsOf(roles: Array<RoleGrants>, types: Map<string, ContentType>): Grants {
   if (roles.some((role) => role.id === adminRole)) return { allowed: everything }
   const allowed = new Set<Action>(alwaysOn)
@@ -108,17 +133,36 @@ export function grantsOf(roles: Array<RoleGrants>, types: Map<string, ContentTyp
     roleActions.filter((action) => list.includes(action)).flatMap((action) => granted[action])
   const other = new Set<EntryAction>()
   const byType = new Map([...types.keys()].map((name) => [name, new Set<EntryAction>()]))
+  const levels = new Map([...types.values()].map((type) => [type.name, type.fields.map(() => 0)]))
   for (const role of roles) {
     for (const area of areas) if (role.areas.includes(area)) allowed.add(area)
     const every = role.types.find((grant) => grant.type === '*')
     for (const action of known(every?.actions)) other.add(action)
     for (const type of types.values()) {
-      const own = role.types.find((grant) => grant.type === type.id) ?? every
-      for (const action of known(own?.actions)) byType.get(type.name)!.add(action)
+      const named = role.types.find((grant) => grant.type === type.id)
+      const own = known((named ?? every)?.actions)
+      for (const action of own) byType.get(type.name)!.add(action)
+      const most = mostOf(own)
+      type.fields.forEach((field, i) => {
+        const ruled = named?.fields?.[field.id!] ?? (isRestricted(field) ? 'hidden' : (named?.otherFields ?? 'edit'))
+        const level = Math.max(Math.min(most, rank(ruled)), field.name === type.titleField ? Math.min(most, 1) : 0)
+        levels.get(type.name)![i] = Math.max(levels.get(type.name)![i], level)
+      })
     }
   }
   for (const set of [other, ...byType.values()]) for (const action of set) allowed.add(action)
-  return { allowed, access: { types: byType, other } }
+  const fields = new Map(
+    [...types.values()].map((type) => [
+      type.name,
+      new Map(
+        type.fields.flatMap((field, i) => {
+          const level = levels.get(type.name)![i]
+          return level < 2 ? [[field.name, fieldLevels[level]]] : []
+        }),
+      ),
+    ]),
+  )
+  return { allowed, access: { types: byType, other, fields } }
 }
 
 // The entry actions grants allow on a type, by name, or with null, on a type the site doesn't have yet
@@ -135,14 +179,49 @@ export function may(grants: Grants, action: Action, type?: string) {
   return onType(grants, type).includes(action)
 }
 
-// Whether one principal can do all another can, on every type the site has and every type it may add, which is how far
-// a person can act on other people and give roles, keys and tokens
+// What a principal can do to one of a type's top-level fields, by their names: its roles' level, within what its
+// actions on the type allow, so a principal without field rules, such as an API key, reads every field it can read
+export function levelOf(grants: Grants, type: string, field: string): FieldLevel {
+  const ruled = grants.access?.fields.get(type)?.get(field) ?? 'edit'
+  return fieldLevels[Math.min(mostOf(onType(grants, type)), rank(ruled))]
+}
+
+// The names of a type's top-level fields a principal can't see, or with 'read', can't change
+export const fieldsBelow = (grants: Grants, type: ContentType, level: 'read' | 'edit' = 'read') =>
+  type.fields.filter((field) => rank(levelOf(grants, type.name, field.name)) < rank(level)).map((field) => field.name)
+
+// Each type's top-level fields a principal can't see, by type name, for those that have any
+export const hiddenFields = (grants: Grants, types: Iterable<ContentType>) =>
+  Object.fromEntries(
+    [...types].flatMap((type) => {
+      const hidden = fieldsBelow(grants, type)
+      return hidden.length ? [[type.name, hidden]] : []
+    }),
+  ) as Record<string, Array<string>>
+
+// A record with values, such as an entry or a version, without the fields a principal can't see
+export const visibleTo = <T extends { values: Record<string, any> }>(
+  grants: Grants,
+  type: ContentType | undefined,
+  record: T,
+): T => (type ? { ...record, values: omitFields(record.values, fieldsBelow(grants, type)) } : record)
+
+// Whether one principal can do all another can, on every type the site has and every type it may add, and on each of
+// their top-level fields, which is how far a person can act on other people and give roles, keys and tokens
 export function covers(mine: Grants, theirs: Grants, types: Map<string, ContentType>) {
   if ([...theirs.allowed].some((action) => !isEntryAction(action) && !mine.allowed.has(action))) return false
-  return [...types.keys(), null].every((type) => {
+  const actions = [...types.keys(), null].every((type) => {
     const can = onType(mine, type)
     return onType(theirs, type).every((action) => can.includes(action))
   })
+  return (
+    actions &&
+    [...types.values()].every((type) =>
+      type.fields.every(
+        (field) => rank(levelOf(theirs, type.name, field.name)) <= rank(levelOf(mine, type.name, field.name)),
+      ),
+    )
+  )
 }
 
 // A person's roles, or null before the migration adding roles has run, when everyone could do everything, so people
@@ -168,7 +247,8 @@ export async function personGrants(db: Kysely<Database>, userId: string, types: 
 }
 
 // What a person can do, as the admin shows and hides its pages and buttons by: whether they're an Admin, the areas
-// their roles give, and what they can do to each type's entries
+// their roles give, what they can do to each type's entries, and the fields of the types they read that they get less
+// of than those actions allow, by name
 export const permissionsOf = (grants: Grants, types: Map<string, ContentType>) => ({
   admin: !grants.access,
   areas: areas.filter((area) => grants.allowed.has(area)),
@@ -178,6 +258,16 @@ export const permissionsOf = (grants: Grants, types: Map<string, ContentType>) =
       roleActions.filter((action) => granted[action].every((each) => may(grants, each, name))),
     ]),
   ),
+  fields: Object.fromEntries(
+    [...types.values()].flatMap((type) => {
+      const most = mostOf(onType(grants, type.name))
+      const below = type.fields.flatMap((field) => {
+        const level = levelOf(grants, type.name, field.name)
+        return rank(level) < most ? [[field.name, level as Exclude<FieldLevel, 'edit'>]] : []
+      })
+      return below.length ? [[type.name, Object.fromEntries(below)]] : []
+    }),
+  ) as Record<string, Record<string, Exclude<FieldLevel, 'edit'>>>,
 })
 
 // A token's or a hook's limits within its person's: what both allow
@@ -382,7 +472,9 @@ export const principals =
     if (principal.user) c.set('user', principal.user)
     // Filters and sorts go through links only to entries it can read
     const readable = (type: string, draft: boolean) => may(principal, draft ? 'entries.drafts' : 'entries.read', type)
-    c.set('queries', { ...c.var.queries, readable })
+    // and only through fields it can see
+    const visible = (type: string, field: string) => levelOf(principal, type, field) !== 'hidden'
+    c.set('queries', { ...c.var.queries, readable, visible })
     await next()
   }
 
@@ -419,6 +511,34 @@ export function can(c: Context<ApiEnv>, action: Action, type?: ContentType) {
   const message =
     kind === 'token' ? `This token's maker's roles don't let them ${doing}.` : `Your roles don't let you ${doing}.`
   throw new HTTPException(403, { message })
+}
+
+// Refuses a principal's read of a type's field it can't see, such as a filter on one, or a change to one it can't edit
+export function canField(c: Context<ApiEnv>, type: ContentType, field: string, doing: 'read' | 'edit') {
+  const level = levelOf(c.var.principal, type.name, field)
+  if (rank(level) >= rank(doing)) return
+  throw new HTTPException(403, { message: fieldRefusal(c.var.principal, type, field, doing) })
+}
+
+// Why a principal can't read or edit a field, naming it and its type
+export const fieldRefusal = (
+  grants: Grants & { kind?: Principal['kind'] },
+  type: ContentType,
+  field: string,
+  doing: 'read' | 'edit',
+) => {
+  const label = type.fields.find((each) => each.name === field)?.label || field
+  const what = `${doing} ${label} on ${type.label}`
+  return grants.kind === 'token'
+    ? `This token's maker's roles don't let them ${what}.`
+    : `Your roles don't let you ${what}.`
+}
+
+// Whether a principal can see a link an entry of a type holds, by the id of the field it's in at any depth, which
+// Used by lists keep to. A link in a field the type no longer has shows, as it did before field rules.
+export function seesLink(grants: Grants, type: ContentType, fieldId: string) {
+  const top = type.fields.find((field) => someField([field], (each) => each.id === fieldId))
+  return !top || levelOf(grants, type.name, top.name) !== 'hidden'
 }
 
 // The types whose entries the principal may take an action on, of those given

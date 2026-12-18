@@ -1,5 +1,5 @@
 import type { Storage, VersionOptions } from '.'
-import { type ApiEnv, may, origin, personGrants } from './access'
+import { type ApiEnv, type Grants, may, origin, personGrants } from './access'
 import { AiMessage, AiPart, AiProvider, isAiError } from './ai'
 import { inProcess } from './client'
 import type { ContentMigrationFile } from './content'
@@ -12,7 +12,7 @@ import { type Queries, StatusRow, listEntries, mediaFiles, parseQuery, withStatu
 import { serverInputs } from './relations'
 import { checkWithin } from './roles'
 import { chatSendSchema, chatTitleSchema, maxNamed } from './schemas'
-import { Tool, ToolContext, ToolReply, callTool, maxReply, tools } from './tools'
+import { Tool, ToolContext, ToolReply, callTool, maxReply, seenType, tools } from './tools'
 import type { TypeSaver } from './typeEditor'
 import type { ContentType } from './types'
 import { DriveManager } from 'flydrive'
@@ -120,11 +120,13 @@ const typeInstructions = (editable: boolean) =>
     : "Content types can't change here. They change in development, with sorlo dev's type editor, and ship through " +
       'git, so say so when asked for one, and you can describe the change for a developer.'
 
-// What the model is told before every chat. Nothing in it changes from person to person or from message to message, so
-// every chat on the site shares its cache until the content types change.
-export function systemPrompt(types: Map<string, ContentType>, editable = false) {
-  const all = JSON.stringify([...types.values()])
-  const names = [...types.values()].map(({ name, label, structure, fields }) => ({
+// What the model is told before every chat, with the types as the person's roles let them see their fields. Nothing in
+// it changes from message to message, or between people whose roles give the same fields, so their chats share its
+// cache until the content types change.
+export function systemPrompt(types: Map<string, ContentType>, editable = false, grants?: Grants) {
+  const seen = [...types.values()].map((type) => (grants ? seenType(grants, type) : type))
+  const all = JSON.stringify(seen)
+  const names = seen.map(({ name, label, structure, fields }) => ({
     name,
     label,
     structure,
@@ -541,7 +543,7 @@ export function chatRoutes(
     send: (event: string, data: unknown) => void,
     signal: AbortSignal,
   ): Promise<ReplyNotice | undefined> => {
-    const system = systemPrompt(types, !!context.editor)
+    const system = systemPrompt(types, !!context.editor, context.grants)
     const offered = context.editor ? editing : reading
     const specs = context.editor ? specsOf.editing : specsOf.reading
     for (let round = 1; round <= maxRounds; round++) {

@@ -31,13 +31,14 @@ export const createApiKey = async (db: Kysely<Database>, name: string, scopes: A
 export function keyRoutes(db: Kysely<Database>, types: Map<string, ContentType>) {
   const app = new Hono<ApiEnv>()
 
-  // A key reads every type, so only someone who can read them all, and with Preview their drafts, makes or changes one
+  // A key reads every type and every field, restricted ones too, so only someone who can read them all, and with
+  // Preview their drafts, makes or changes one
   const checkKey = (c: Context<ApiEnv>, scopes: Array<string>) =>
     checkWithin(
       c,
       { allowed: keyActions(scopes) },
       types,
-      "A key reads every type's entries and files, and with Preview their drafts, so you can only make or change one that reads no more than you can.",
+      "A key reads every type's entries, every field included, and files, and with Preview their drafts, so you can only make or change one that reads no more than you can.",
     )
 
   // Every key, or the one with an ID, as the routes reply them, with the user who made each, or null for the CLI

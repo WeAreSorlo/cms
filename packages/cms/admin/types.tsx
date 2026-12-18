@@ -7,12 +7,62 @@ import { iconInput, useInputs } from './fields'
 import { MakeShared, TypeGroups, UseShared } from './groups'
 import { readOnly, useSchemaLock } from './permissions'
 import { Badge, EmptyState, Notice, PageHeader, Panel, TypeIcon, focusInvalid, useConfirm, useToast } from './ui'
-import Form, { FieldSchema, FormHandle } from '@sorlo/forms'
+import Form, {
+  FieldSchema,
+  FormHandle,
+  FormStaticContext,
+  type Input,
+  inputs as coreInputs,
+  useFormStaticContext,
+} from '@sorlo/forms'
 import { Blocks, Plus, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
-// The builder is a form of its own, so a new choice in the settings never resets an editor open in it
-const fieldsSchema: Array<FieldSchema> = [{ name: 'fields', label: 'Fields', type: 'schemabuilder' }]
+// The builder is a form of its own, so a new choice in the settings never resets an editor open in it. Its top-level
+// fields' settings have Restricted, which the builders inside them don't.
+const fieldsSchema: Array<FieldSchema> = [{ name: 'fields', label: 'Fields', type: 'typeFields' }]
+
+// What a top-level field's settings say of restricting it, since roles rule only top-level fields
+const restrictedField: FieldSchema = {
+  name: 'restricted',
+  label: 'Restricted',
+  type: 'boolean',
+  instructions:
+    'Hidden from everyone but Admin and the roles whose row for this type names it, in the admin and through MCP. ' +
+    'Give a role access to it on the Roles page. API keys still deliver it to the site.',
+}
+
+// The CMS's inputs with Restricted in each top-level field's settings, while the builders inside groups and blocks go
+// back to the inputs without it
+function useTypeInputs() {
+  const inputs = useInputs()
+  return useMemo(() => {
+    const plain: Record<string, Input> = { ...coreInputs, ...inputs }
+    const Builder = coreInputs.schemabuilder.default
+    const Inside = () => {
+      const context = useFormStaticContext()
+      return (
+        <FormStaticContext.Provider value={{ ...context, inputs: plain }}>
+          <Builder />
+        </FormStaticContext.Provider>
+      )
+    }
+    const top = Object.fromEntries(
+      Object.entries(plain).map(([type, input]) => [
+        type,
+        {
+          ...input,
+          // The builder itself has none, which keeps it out of the field types
+          coreFields: (base: Array<FieldSchema>) => {
+            const own = input.coreFields ? input.coreFields(base) : base
+            return own.length ? [...own, restrictedField] : own
+          },
+        },
+      ]),
+    )
+    return { ...top, schemabuilder: { ...plain.schemabuilder, default: Inside }, typeFields: plain.schemabuilder }
+  }, [inputs])
+}
 
 const settingsInputs = { icon: iconInput }
 
@@ -119,7 +169,7 @@ export function TypeEditor({
   const fieldsForm = useRef<FormHandle>(null)
   // Around both forms, for finding the fields that stop a save
   const forms = useRef<HTMLFieldSetElement>(null)
-  const inputs = useInputs()
+  const inputs = useTypeInputs()
   const confirm = useConfirm()
   const toast = useToast()
   const [settings, setSettings] = useState(() => settingsOf(type))

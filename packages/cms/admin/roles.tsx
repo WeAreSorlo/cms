@@ -1,12 +1,17 @@
 import {
+  type FieldLevel,
   type RoleAction,
+  type RoleType,
   type TypeGrant,
   areaRows,
   areasWithNeeds,
   columns,
+  fieldLevels,
+  levelLabels,
   needing,
   roleActions,
   roleAreas,
+  roleTypeOf,
   roleTypes,
   settings,
   typesOf,
@@ -18,7 +23,7 @@ import { usePermissions } from './permissions'
 import { Badge, Loading, Notice, PageHeader, Panel, focusInvalid, useConfirm, useToast } from './ui'
 import Form, { FormHandle, inputs, useFieldContext } from '@sorlo/forms'
 import type { Role } from '@sorlo/sdk'
-import { Plus, Trash2 } from 'lucide-react'
+import { ChevronDown, ChevronRight, Plus, Trash2 } from 'lucide-react'
 import { useContext, useEffect, useRef, useState } from 'react'
 
 // Roles: what each lets people do, on types and in the CMS's other areas. Admin is the CMS's own and can do everything.
@@ -37,7 +42,10 @@ function Summary({ role }: { role: Role }) {
   if (role.builtIn) return <>Everything, including what the CMS adds later</>
   const typeName = (id: string) =>
     id === '*' ? 'Every type' : ([...types.values()].find((type) => type.id === id)?.label ?? 'A removed type')
-  const rows = role.types.map((grant) => `${typeName(grant.type)}: ${actionWords(grant.actions)}`)
+  const rows = role.types.map((grant) => {
+    const ruled = Object.keys(grant.fields ?? {}).length || (grant.otherFields ?? 'edit') !== 'edit'
+    return `${typeName(grant.type)}: ${actionWords(grant.actions)}${ruled ? ', with field rules' : ''}`
+  })
   const areas = areaRows.flatMap((row) => {
     const actions = roleActions.filter((action) => row.cells[action] && role.areas.includes(row.cells[action]))
     return actions.length ? [`${row.label}: ${actionWords(actions)}`] : []
@@ -76,6 +84,48 @@ function Tick({
   )
 }
 
+// What a row gives one of a type's fields before its actions cap it: its own level, or for a field it doesn't name,
+// hidden when restricted and otherwise Other fields', edit unless the row says
+const ruledLevel = (row: TypeGrant | undefined, field: RoleType['fields'][number]): FieldLevel =>
+  row?.fields?.[field.id] ?? (field.restricted ? 'hidden' : (row?.otherFields ?? 'edit'))
+
+// The choice of Hidden, Read only and Edit for one of a type's fields, or for its Other fields
+function LevelPick({
+  label,
+  value,
+  inherited,
+  disabled,
+  noHidden,
+  onChange,
+}: {
+  label: string
+  value: FieldLevel
+  inherited: boolean
+  disabled?: boolean
+  noHidden?: boolean
+  onChange: (level: FieldLevel) => void
+}) {
+  return (
+    <div className='sorlo-input__select'>
+      <select
+        className={`sorlo-input${inherited ? ' cms-role__inherited' : ''}`}
+        aria-label={label}
+        value={value}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.value as FieldLevel)}
+      >
+        {fieldLevels
+          .filter((level) => !noHidden || level !== 'hidden')
+          .map((level) => (
+            <option key={level} value={level}>
+              {levelLabels[level]}
+            </option>
+          ))}
+      </select>
+    </div>
+  )
+}
+
 // A header box over boxes: ticked when they all are, part ticked when some are
 const allOf = (states: Array<boolean>) => ({
   checked: states.length > 0 && states.every(Boolean),
@@ -89,6 +139,8 @@ function RoleTypesTable() {
   const types = typesOf(schema)
   const rows: Array<TypeGrant> = Array.isArray(value) ? value : []
   const locked = readonly || disabled
+  // The types whose fields show
+  const [open, setOpen] = useState<Array<string>>([])
   const every = rows.find((row) => row.type === '*')?.actions ?? []
   const ownOf = (id: string) => rows.find((row) => row.type === id)
   const shown = (id: string) => (id === '*' ? every : (ownOf(id)?.actions ?? every))
@@ -105,8 +157,16 @@ function RoleTypesTable() {
   // Rows with these actions for some types, each brought or taken with what it needs
   const withRows = (ids: Array<string>, change: (actions: Array<RoleAction>) => Array<RoleAction>) => [
     ...rows.filter((row) => !ids.includes(row.type)),
-    ...ids.map((id) => ({ type: id, actions: change(shown(id)) })),
+    ...ids.map((id) => ({ ...ownOf(id), type: id, actions: change(shown(id)) })),
   ]
+  // A type's row with a field's level, or Other fields' with none, which gives a type that follows Every type its own
+  const withLevel = (id: string, field: string | undefined, level: FieldLevel) => {
+    const row = ownOf(id) ?? { type: id, actions: every }
+    return [
+      ...rows.filter((each) => each.type !== id),
+      field ? { ...row, fields: { ...row.fields, [field]: level } } : { ...row, otherFields: level },
+    ]
+  }
   const toggled = (action: RoleAction, on: boolean) => (actions: Array<RoleAction>) =>
     on ? withNeeds([...actions, action]) : actions.filter((each) => !needing(action).includes(each))
   // A column's box sets it on Every type and on each type with its own row
@@ -135,9 +195,52 @@ function RoleTypesTable() {
           </tr>
         </thead>
         <tbody>
-          {order.map((id) => {
+          {order.flatMap((id) => {
             const own = id === '*' || !!ownOf(id)
-            return (
+            const type = types.find((each) => each.id === id)
+            const expanded = open.includes(id)
+            const fieldsRow = type && expanded && (
+              <tr key={`${id} fields`} className='cms-role-table__fields'>
+                <td colSpan={columns.length + 1}>
+                  <ul id={`role-fields-${id}`} className='cms-role-fields'>
+                    {[...type.fields, undefined].map((field) => {
+                      const name = field ? field.label : 'Other fields'
+                      return (
+                        <li key={field?.id ?? ''}>
+                          <span>
+                            {name}
+                            <span className='cms-role-table__note'>
+                              {field
+                                ? [
+                                    field.restricted && 'Restricted: hidden unless a role names it',
+                                    field.title && 'Its title, which names its entries, so never hidden',
+                                  ]
+                                    .filter(Boolean)
+                                    .join('. ')
+                                : 'Fields it doesn’t name, including fields added later'}
+                            </span>
+                          </span>
+                          <LevelPick
+                            label={`${name} on ${type.label}`}
+                            value={field ? ruledLevel(ownOf(id), field) : (ownOf(id)?.otherFields ?? 'edit')}
+                            inherited={!own}
+                            disabled={locked}
+                            noHidden={field?.title}
+                            onChange={(level) => set(withLevel(id, field?.id, level))}
+                          />
+                        </li>
+                      )
+                    })}
+                  </ul>
+                  {!shown(id).some((action) => action === 'create' || action === 'update') && (
+                    <p className='cms-role-table__note'>
+                      Without Create or Update, this role's fields are read only at most, and without Read, hidden.
+                    </p>
+                  )}
+                </td>
+              </tr>
+            )
+            return [
               <tr key={id} className={id === '*' ? 'cms-role-table__every' : undefined}>
                 <th scope='row'>
                   <span className='cms-role-table__row'>
@@ -169,6 +272,17 @@ function RoleTypesTable() {
                           'Same as every type'
                         )}
                       </span>
+                      {type && (
+                        <button
+                          type='button'
+                          className='cms-role-table__reset'
+                          aria-expanded={expanded}
+                          aria-controls={`role-fields-${id}`}
+                          onClick={() => setOpen(expanded ? open.filter((each) => each !== id) : [...open, id])}
+                        >
+                          {expanded ? <ChevronDown /> : <ChevronRight />} Fields
+                        </button>
+                      )}
                     </span>
                   </span>
                 </th>
@@ -183,8 +297,9 @@ function RoleTypesTable() {
                     />
                   </td>
                 ))}
-              </tr>
-            )
+              </tr>,
+              fieldsRow,
+            ]
           })}
         </tbody>
       </table>
@@ -299,6 +414,32 @@ const roleInputs = {
   roleAreas: { ...roleAreas, default: RoleAreasTable },
 }
 
+// The restricted fields no role but Admin shows yet, which only a role whose row names them can
+function Unseen({ roles }: { roles: Array<Role> }) {
+  const types = useContext(TypesContext)
+  const unseen = [...types.values()].flatMap((type) =>
+    roleTypeOf(type)
+      .fields.filter((field) => field.restricted)
+      .filter(
+        (field) =>
+          !roles.some((role) =>
+            role.types.some(
+              (grant) =>
+                grant.type === type.id && grant.actions.includes('read') && ruledLevel(grant, field) !== 'hidden',
+            ),
+          ),
+      )
+      .map((field) => `${field.label} on ${type.label}`),
+  )
+  if (!unseen.length) return null
+  return (
+    <Notice tone='warning'>
+      Only Admin can see {unseen.join(', ')}, since {unseen.length === 1 ? "it's" : "they're"} restricted. A role shows
+      a restricted field when its row for the type names it.
+    </Notice>
+  )
+}
+
 // Every role, Admin first, with what each lets people do and who has it
 export function RoleList() {
   const [roles, setRoles] = useState<Array<Role>>()
@@ -327,6 +468,7 @@ export function RoleList() {
         gives a role more than they can do themselves.
       </p>
       {error && <Notice tone='danger'>{error}</Notice>}
+      {roles && <Unseen roles={roles} />}
       {!roles && !error && <Loading />}
       {!!roles?.length && (
         <div className='cms-table-wrap'>
@@ -371,21 +513,32 @@ export function RoleEditor({ role: loaded }: { role?: Role }) {
   const toast = useToast()
   const { has } = usePermissions()
   const [role, setRole] = useState(loaded)
-  // Rows for types since removed go when it's saved, as the form can't show them
-  const ids = new Set([...types.values()].map((type) => type.id))
-  const gone = (loaded?.types ?? []).filter((grant) => grant.type !== '*' && !ids.has(grant.type))
+  // Rows for types since removed, and rules for fields since removed, go when it's saved, as the form can't show them
+  const byId = new Map([...types.values()].map((type) => [type.id, type]))
+  const gone = (loaded?.types ?? []).filter((grant) => grant.type !== '*' && !byId.has(grant.type))
+  const fieldsOf = (grant: TypeGrant) => new Set(byId.get(grant.type)?.fields.map((field) => field.id))
+  const goneFields = (loaded?.types ?? []).flatMap((grant) =>
+    byId.has(grant.type) ? Object.keys(grant.fields ?? {}).filter((id) => !fieldsOf(grant).has(id)) : [],
+  )
   const [shown] = useState(() => ({
     name: loaded?.name,
     description: loaded?.description ?? '',
-    types: (loaded?.types ?? [{ type: '*', actions: ['read'] }]).filter(
-      (grant) => grant.type === '*' || ids.has(grant.type),
-    ),
+    types: (loaded?.types ?? [{ type: '*', actions: ['read'] }])
+      .filter((grant) => grant.type === '*' || byId.has(grant.type))
+      .map((grant) =>
+        grant.fields
+          ? {
+              ...grant,
+              fields: Object.fromEntries(Object.entries(grant.fields).filter(([id]) => fieldsOf(grant).has(id))),
+            }
+          : grant,
+      ),
     areas: loaded?.areas ?? [],
   }))
   const [values, setValues] = useState<Record<string, any>>(shown)
   const [problem, setProblem] = useState('')
   const [busy, setBusy] = useState<string>()
-  const schema = roleSchema([...types.values()].map((type) => ({ id: type.id, label: type.label })))
+  const schema = roleSchema([...types.values()].map(roleTypeOf))
 
   // Run an action, showing what went wrong if it fails. The buttons stay enabled, so the focused one keeps focus, and
   // a second click is ignored here instead.
@@ -476,6 +629,12 @@ export function RoleEditor({ role: loaded }: { role?: Role }) {
         <Notice tone='warning'>
           {gone.length === 1 ? 'A row is' : `${gone.length} rows are`} for a type that's since been removed, which goes
           when you save.
+        </Notice>
+      )}
+      {goneFields.length > 0 && (
+        <Notice tone='warning'>
+          {goneFields.length === 1 ? 'A field rule is' : `${goneFields.length} field rules are`} for a field that's
+          since been removed, which goes when you save.
         </Notice>
       )}
       <fieldset ref={area} className='cms-lock' disabled={!has('roles')}>

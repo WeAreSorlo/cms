@@ -83,6 +83,10 @@ export interface Replacing {
   ids?: Array<string>
   // Where the last call stopped, to go on with the entries after it
   after?: string
+  // Each type's top-level fields it neither matches nor changes, and those it matches but doesn't change, by name, as
+  // for fields the request can't see and those it can't edit
+  hidden?: Record<string, Array<string>>
+  locked?: Record<string, Array<string>>
 }
 
 // An entry's change: its changed top-level fields after and as they were before, and how many replacements made it
@@ -100,7 +104,7 @@ export interface Replaced {
 // entries of the types. Gives where it stopped, how many more entries mention it, and the other capitals it's written in.
 export async function replaceText(
   db: Kysely<Database>,
-  { find, replace, types, left = [], ids, after }: Replacing,
+  { find, replace, types, left = [], ids, after, hidden, locked = {} }: Replacing,
   change: (replaced: Replaced) => Promise<boolean>,
 ) {
   if (find === replace)
@@ -137,7 +141,7 @@ export async function replaceText(
 
   let changed = 0
   const others = new Set<string>()
-  const matching = from.where(mentions(find))
+  const matching = from.where(mentions(find, hidden))
   let last = after
   while (changed < maxReplaced) {
     const rows = (await matching
@@ -154,7 +158,7 @@ export async function replaceText(
       const after: Replaced['after'] = { values: {} }
       const before: Replaced['before'] = { values: {} }
       for (const field of type.fields) {
-        if (!Object.hasOwn(row.values, field.name)) continue
+        if (!Object.hasOwn(row.values, field.name) || locked[type.name]?.includes(field.name)) continue
         const count = replacing.count
         const value = replacing.field(field, row.values[field.name])
         if (replacing.count === count) continue

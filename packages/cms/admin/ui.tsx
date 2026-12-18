@@ -617,16 +617,16 @@ export async function focusInvalid(area: HTMLElement | null, action = 'saved', r
     : `A field needs fixing before this can be ${action}.`
 }
 
-const ToastContext = createContext((message: string) => {})
+const ToastContext = createContext((message: string, detail?: string) => {})
 
-// Shows a passing message, for results that leave the page as it was, such as Saved
+// Shows a passing message, for results that leave the page as it was, such as Saved, with a second line for its detail
 export const useToast = () => useContext(ToastContext)
 
 // A live region for toasts: the shell's, and one in a dialog that toasts while it stays open. Each lasts 5 seconds,
 // paused while the pointer or focus is on it. A toast fired once a dialog's has gone, such as for a message that was
 // still waiting to send when the dialog closed, shows in the toaster around it instead.
 export function Toaster({ children }: { children: ReactNode }) {
-  const [toasts, setToasts] = useState<Array<{ id: number; message: string }>>([])
+  const [toasts, setToasts] = useState<Array<{ id: number; message: string; detail?: string }>>([])
   const outer = useContext(ToastContext)
   const shown = useRef(true)
   useEffect(() => {
@@ -634,8 +634,8 @@ export function Toaster({ children }: { children: ReactNode }) {
     return () => void (shown.current = false)
   }, [])
   const toast = useCallback(
-    (message: string) =>
-      shown.current ? setToasts((all) => [...all, { id: Math.random(), message }]) : outer(message),
+    (message: string, detail?: string) =>
+      shown.current ? setToasts((all) => [...all, { id: Math.random(), message, detail }]) : outer(message, detail),
     [outer],
   )
   const dismiss = useCallback((id: number) => setToasts((shown) => shown.filter((toast) => toast.id !== id)), [])
@@ -644,15 +644,25 @@ export function Toaster({ children }: { children: ReactNode }) {
     <ToastContext.Provider value={toast}>
       {children}
       <div className='cms-toasts' role='status'>
-        {toasts.map(({ id, message }) => (
-          <Toast key={id} id={id} message={message} onDismiss={dismiss} />
+        {toasts.map(({ id, message, detail }) => (
+          <Toast key={id} id={id} message={message} detail={detail} onDismiss={dismiss} />
         ))}
       </div>
     </ToastContext.Provider>
   )
 }
 
-function Toast({ id, message, onDismiss }: { id: number; message: string; onDismiss: (id: number) => void }) {
+function Toast({
+  id,
+  message,
+  detail,
+  onDismiss,
+}: {
+  id: number
+  message: string
+  detail?: string
+  onDismiss: (id: number) => void
+}) {
   const [paused, setPaused] = useState(false)
   useEffect(() => {
     if (paused) return
@@ -675,7 +685,14 @@ function Toast({ id, message, onDismiss }: { id: number; message: string; onDism
       }}
     >
       <CircleCheck />
-      {message}
+      {detail ? (
+        <span>
+          <strong>{message}</strong>
+          <span className='cms-toast__detail'>{detail}</span>
+        </span>
+      ) : (
+        message
+      )}
       <IconButton label='Dismiss' onClick={() => onDismiss(id)}>
         <X />
       </IconButton>

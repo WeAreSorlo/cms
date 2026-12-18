@@ -1,3 +1,4 @@
+import type { RoleType } from './roleFields'
 import type { FieldSchema } from '@sorlo/forms'
 
 // Rendered by the admin's sign-in page and checked by POST /v1/session
@@ -48,7 +49,7 @@ export const invitingSchema = (roles: Array<{ id: string; name: string }>): Arra
 
 // A role, on the admin's Roles page and checked by its routes, with the site's types: a table of types by actions and
 // one of the admin's areas, whose inputs are in roleFields.ts
-export const roleSchema = (types: Array<{ id: string; label: string }>): Array<FieldSchema> => [
+export const roleSchema = (types: Array<RoleType>): Array<FieldSchema> => [
   { name: 'name', label: 'Name', type: 'text', required: true, options: { placeholder: 'Blog editors' } },
   { name: 'description', label: 'Description', type: 'textarea', options: { rows: 2 } },
   {

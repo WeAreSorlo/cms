@@ -1,5 +1,5 @@
 import type { VersionOptions } from '.'
-import { type Grants, may } from './access'
+import { type Grants, fieldsBelow, hiddenFields, may } from './access'
 import type { Cms } from './client'
 import type { ContentMigrationFile } from './content'
 import {
@@ -197,6 +197,18 @@ const entryId = z.string().describe("The entry's id.")
 
 const tool = <Input extends z.ZodObject>(tool: Tool<Input>) => tool
 
+// A type as the tools show it to a person: only the fields their roles let them see, marked readonly where they can't
+// change them, so nothing proposes a change that Apply or a save would refuse
+export function seenType(grants: Grants, type: ContentType): ContentType {
+  const hidden = fieldsBelow(grants, type)
+  const locked = fieldsBelow(grants, type, 'edit')
+  if (!locked.length) return type
+  const fields = type.fields
+    .filter((field) => !hidden.includes(field.name))
+    .map((field) => (locked.includes(field.name) ? { ...field, readonly: true } : field))
+  return { ...type, fields }
+}
+
 // Where a write tool's change goes, or a refusal for a token that only reads
 function writing(context: ToolContext) {
   if (context.writes) return context.writes
@@ -310,7 +322,7 @@ async function proposeEntry(
       return changedEntry(after, current)
     },
     row?.id,
-    { newId: row ? undefined : id, pendingForms, dryRun: true },
+    { newId: row ? undefined : id, pendingForms, dryRun: true, as: context.grants },
   )
   if (saved.report) throw checksFailed(saved.report, 'values.')
 
@@ -775,14 +787,15 @@ export const tools = [
       "each field's name, type, label, whether it's required, and its options and the fields inside it, with shared " +
       'groups expanded into their fields, and valuesType, the TypeScript type of the values create_entry and ' +
       'update_entry take, such as a media field holding ids and a flexible field a list of blocks that each name ' +
-      'their layout in _layout. Call it first, to learn the type and field names the other tools take and what each ' +
-      `field holds. ${asData}`,
+      'their layout in _layout. Fields the roles of the person behind it hide are left out, and those they can only ' +
+      'read are marked readonly, which no save changes. Call it first, to learn the type and field names the other ' +
+      `tools take and what each field holds. ${asData}`,
     input: z.object({
       names: z.array(z.string()).min(1).optional().describe('Only these types, by name. Every type if left out.'),
     }),
-    run: async ({ types }, { names }) => ({
+    run: async ({ types, grants }, { names }) => ({
       data: (names ?? [...types.keys()]).map((name) => {
-        const type = typeNamed(types, name)
+        const type = seenType(grants, typeNamed(types, name))
         // The values as saves take them, so rich text is its tree rather than the HTML it's delivered as
         const valuesType = schemaToTypeScript(type.fields, cmsInputs, { name: 'values' }).replace(
           'export type Values = ',
@@ -1208,7 +1221,15 @@ export const tools = [
         // In a chat, the person applies and publishes a type without drafts
         done = await replaceText(
           context.db,
-          { find, replace, types: editable, ids, after },
+          {
+            find,
+            replace,
+            types: editable,
+            ids,
+            after,
+            hidden: hiddenFields(context.grants, editable),
+            locked: Object.fromEntries(editable.map((type) => [type.name, fieldsBelow(context.grants, type, 'edit')])),
+          },
           async ({ row, type, after, before, count }) => {
             try {
               const { proposal, title } = await proposeEntry(context, writes, { type, row, id: row.id, after, before })

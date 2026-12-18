@@ -1,5 +1,5 @@
 import { inputs } from './core'
-import { expandFields, usesOf } from './fields'
+import { expandFields, someField, usesOf } from './fields'
 import { cmsInputs } from './relations'
 import type { FieldSchema, Input } from '@sorlo/forms'
 import { existsSync } from 'node:fs'
@@ -178,6 +178,21 @@ export function checkType(type: any, file: string, typeIds?: Set<unknown>, group
   }
   if (type.listColumns !== undefined && !(Array.isArray(type.listColumns) && type.listColumns.every(topLevel))) {
     problems.push('"listColumns" must list top-level fields.')
+  }
+  // Roles rule only top-level fields, so only those can be restricted
+  for (const field of fields) {
+    if (field?.restricted !== undefined && typeof field.restricted !== 'boolean') {
+      problems.push(`Field "${field.name}" must have "restricted" true or false.`)
+    }
+    const layouts: Array<{ fields?: Array<FieldSchema> }> = Array.isArray(field?.options?.layouts)
+      ? field.options.layouts
+      : []
+    const inside = [field?.options?.fields, ...layouts.map((layout) => layout?.fields)].flatMap((list) =>
+      Array.isArray(list) ? list : [],
+    )
+    if (someField(inside, (each) => (each as { restricted?: unknown }).restricted !== undefined)) {
+      problems.push(`Field "${field.name}" has a restricted field inside it, which only top-level fields can be.`)
+    }
   }
 
   return problems
