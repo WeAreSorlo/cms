@@ -8,6 +8,7 @@ import {
   fieldRefusal,
   fieldsBelow,
   hiddenFields,
+  may,
   onlyPeople,
   origin,
   peopleFor,
@@ -982,7 +983,10 @@ export function entryRoutes(
   const save = async (c: Context<ApiEnv>, type: ContentType, id?: string) => {
     const body = await c.req.json().catch(() => ({}))
     const publish = type.drafts === false || body?.publish === true
-    can(c, id ? 'entries.update' : 'entries.create', type)
+    // Publishing an entry as it is needs only Publish: without Update, every field stays as stored, as keepLocked
+    // holds, and the entry stays where it is
+    const asIs = !!id && publish && !may(c.var.principal, 'entries.update', type.name)
+    if (!asIs) can(c, id ? 'entries.update' : 'entries.create', type)
     if (publish) can(c, 'entries.publish', type)
     const version = versionSent(body?.version)
     if (!id && body?.id !== undefined && !isUuid(body.id))
@@ -991,7 +995,11 @@ export function entryRoutes(
     const applied = await migrated()
     const parentId: string | null = type.structure === 'hierarchical' ? (body?.parentId ?? null) : null
     const write = writeOf(hooks, c)
-    const sent = () => ({ values: body?.values, parentId })
+    const sent = (saved?: EntryRow) => {
+      if (!asIs) return { values: body?.values, parentId }
+      if (body?.parentId !== undefined && parentId !== (saved?.parent_id ?? null)) can(c, 'entries.update', type)
+      return { values: body?.values, parentId: saved?.parent_id ?? null }
+    }
     const newId = id ? undefined : ((body?.id as string | undefined)?.toLowerCase() ?? uuidv7())
     // The entry as the save left it, read in its transaction, so a save landing after it never shows in the reply
     let row: StatusRow | undefined
@@ -1261,12 +1269,13 @@ export function entryRoutes(
 
   // How many of up to maxTicked of a type's entries, counting the pages under them, other entries link to, for bulk
   // Archive to warn of before it takes them off the site. Links from among them, or from pages under them, which go
-  // with them, and from archived entries don't count, and nor do entries already archived.
+  // with them, and from archived entries don't count, and nor do entries already archived. As Used by does, it counts
+  // only links from types the principal reads, held in fields it can see.
   app.post('/types/:type/entries/used-by', async (c) => {
     const type = listNamed(c.req.param('type'))
     can(c, 'entries.drafts', type)
     const ids = (await idsSent(c, maxTicked)).filter(isUuid)
-    const { rows } = await sql<{ count: number }>`
+    const { rows } = await sql<{ root: string; type: string; field_id: string }>`
       with recursive tree as (
         select id as root, id from entries
         where type = ${type.name} and archived_at is null and id = any(${ids}::uuid[])
@@ -1274,12 +1283,16 @@ export function entryRoutes(
         select tree.root, entries.id from entries join tree on entries.parent_id = tree.id
         where entries.archived_at is null
       )
-      select count(distinct tree.root)::int as count from tree
+      select distinct tree.root, source.type, link.field_id from tree
       join entry_relations link on link.target_id = tree.id
       join entries source on source.id = link.entry_id
       where source.archived_at is null and source.id not in (select id from tree)
     `.execute(c.var.db)
-    return c.json({ data: { count: rows[0].count } })
+    const names = readable(c, true)
+    const seen = rows.filter(
+      (row) => names.includes(row.type) && seesLink(c.var.principal, types.get(row.type)!, row.field_id),
+    )
+    return c.json({ data: { count: new Set(seen.map((row) => row.root)).size } })
   })
 
   // A singleton's entry for its editor, as a write replies it, created the first time it's opened

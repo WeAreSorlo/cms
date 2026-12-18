@@ -236,9 +236,16 @@ test('reads leave out hidden fields, through a session and through an MCP token'
       message: `${doing} read Supplier on Products.`,
     })
     expect((await call('GET', `/types/products/entries?where=${where('values.price')}`, as)).status).toBe(200)
-    // Used by leaves out links held in fields it can't see
+    // Used by, and bulk Archive's count, leave out links held in fields it can't see
     expect((await call('GET', `/entries/${supplier.id}/used-by`, as)).body.data).toEqual([])
+    const ticked = { ids: [supplier.id] }
+    expect((await call('POST', '/types/suppliers/entries/used-by', as, ticked)).body).toEqual({ data: { count: 0 } })
   }
+  const ticked = { ids: [supplier.id] }
+  expect((await call('POST', '/types/suppliers/entries/used-by', ada, ticked)).body).toEqual({ data: { count: 1 } })
+  // And so do links from types it can't read
+  const vendor = await person('Vendor', [await makeRole('Vendors', [{ type: 'typ_suppliers', actions: ['read'] }])])
+  expect((await call('POST', '/types/suppliers/entries/used-by', vendor, ticked)).body).toEqual({ data: { count: 0 } })
 
   // An entry linked through with leaves out what its own type's rules hide, where the link itself shows
   const buyer = await person('Buyer', [

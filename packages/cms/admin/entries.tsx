@@ -985,8 +985,8 @@ export function EntryEditor({ type, entry: loaded }: { type: ContentType; entry?
     act(publish ? 'publish' : 'save', async () => {
       const checked = form.current!.validate({ allowIncomplete: drafts && !publish })
       if (!checked.isValid) return showInvalid(publish, checked)
-      // Fields the person can't edit stay as they're stored
-      const body = { values: without(values, lockedFields), parentId, publish }
+      // Fields the person can't edit stay as they're stored, and someone who only publishes sends none
+      const body = { values: saves ? without(values, lockedFields) : {}, parentId, publish }
       const at = edits.current
       try {
         const reply = entry ? await cms.entry(entry.id).save(body) : await cms.entries(type.name).create(body)
@@ -1120,7 +1120,8 @@ export function EntryEditor({ type, entry: loaded }: { type: ContentType; entry?
   const archived = !!entry?.archivedAt
   // A new entry needs create, and the rest update, and without drafts, every save publishes
   const saves = on(type.name, entry ? 'update' : 'create') && (drafts || on(type.name, 'publish'))
-  const publishes = saves && on(type.name, 'publish')
+  // Publishing puts the draft live as it is, so it needs only Publish once the entry exists
+  const publishes = on(type.name, 'publish') && (saves || !!entry)
   const archives = on(type.name, 'delete')
   // Someone who can only read gets every field read only, and fields their roles hide stay out
   const fieldsShown = useMemo(
@@ -1149,7 +1150,11 @@ export function EntryEditor({ type, entry: loaded }: { type: ContentType; entry?
 
       <div ref={fields} onKeyDown={() => (interacted.current = true)} onPointerDown={() => (interacted.current = true)}>
         {archived && <Notice tone='warning'>Archived on {date(entry.archivedAt!)}. Restore it to edit it.</Notice>}
-        {!saves && <Notice>Your roles let you read {type.label}, not change them.</Notice>}
+        {!saves && (
+          <Notice>
+            Your roles let you {publishes && drafts ? 'read and publish' : 'read'} {type.label}, not change them.
+          </Notice>
+        )}
         {warned.map((line, index) => (
           <Notice key={index} tone='warning'>
             {line}

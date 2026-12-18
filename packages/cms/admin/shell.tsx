@@ -263,7 +263,7 @@ export function Shell({
   const [panelSlot, setPanelSlot] = useState<HTMLDivElement | null>(null)
   const assistant = useAssistantState(ai, user.id, onTypes)
   // What migrations wait, for the notice above every page and the Migrations page, loaded again with the types
-  const migrations = useMigrations(types)
+  const migrations = useMigrations(types, has('migrations'))
   // What the page shows, which the assistant beside it takes "this" and "these" to mean
   const [view, setView] = useState<PageView | null>(null)
   // Whether the person has hidden the assistant's chat beside pages, which this browser remembers

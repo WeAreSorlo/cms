@@ -13,8 +13,9 @@ export type { Check, Migration, Run }
 type Step = NonNullable<Migration['steps']>[number]
 
 // The list the shell keeps for its notice and the Migrations page: loaded when the admin opens and whenever the types
-// load again, which is when migrations are written, and every second while a run goes, so every page follows it
-export function useMigrations(types: unknown) {
+// load again, which is when migrations are written, and every second while a run goes, so every page follows it. Only
+// for someone whose roles give them Migrations, since the API refuses everyone else.
+export function useMigrations(types: unknown, allowed: boolean) {
   const [listing, setListing] = useState<Listing>()
   const [problem, setProblem] = useState('')
   const reload = useCallback(async (): Promise<Listing | undefined> => {
@@ -27,7 +28,9 @@ export function useMigrations(types: unknown) {
       setProblem(errorMessage(error))
     }
   }, [])
-  useEffect(() => void reload(), [types, reload])
+  useEffect(() => {
+    if (allowed) void reload()
+  }, [types, reload, allowed])
 
   const running = listing?.run?.status === 'running'
   useEffect(() => {

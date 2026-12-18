@@ -16,15 +16,15 @@ Editor and Contributor are a start: change them, delete them or make others. The
 
 A role's page shows what it grants as tables, with a box for each action. The first is types by actions, Every type first:
 
-| Action  | Lets people                                                       | In the API |
-| ------- | ----------------------------------------------------------------- | ---------- |
-| Create  | Make entries, and open a singleton the first time                 | `create`   |
-| Read    | Read entries, live copies, drafts, versions and the archive alike | `read`     |
-| Update  | Save changes to entries as drafts, bulk edit and move pages       | `update`   |
-| Delete  | Archive, restore and delete archived entries for good             | `delete`   |
-| Publish | Put entries live and take them off the site                       | `publish`  |
+| Action  | Lets people                                                         | In the API |
+| ------- | ------------------------------------------------------------------- | ---------- |
+| Create  | Make entries, and open a singleton the first time                   | `create`   |
+| Read    | Read entries, live copies, drafts, versions and the archive alike   | `read`     |
+| Update  | Save changes to entries as drafts, bulk edit and move pages         | `update`   |
+| Delete  | Archive, restore and delete archived entries for good               | `delete`   |
+| Publish | Put entries live and take them off the site, with or without Update | `publish`  |
 
-- **Each action brings Read,** so a role that changes things reads them too, and unticking Read unticks the rest. A type without drafts publishes every save, so updating it needs Publish as well.
+- **Each action brings Read,** so a role that changes things reads them too, and unticking Read unticks the rest. A type without drafts publishes every save, so updating it needs Publish as well. Publish doesn't need Update: someone who can publish but not update puts drafts live as others left them, changing no field and moving no page, as a role for sending things out does.
 - **Every type covers types added later.** Its row covers each type the site has and each one the type editor adds, so a new type needs no change to the role.
 - **Each type follows Every type** until one of its boxes changes, which gives it a row of its own that replaces Every type for it, within that role. The page shows a type that follows paler, and Reset gives one back. So Every type with Update, and Settings with only Read, lets people update every type but only read Settings.
 - **Several roles add up.** Someone gets every action any of their roles gives, on each type. A role only grants, never takes away, so giving someone another role never stops them doing something.

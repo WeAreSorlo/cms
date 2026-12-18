@@ -69,6 +69,33 @@ const post = (title: string, values: Record<string, unknown> = {}) => ({
 
 const refused = (message: string) => ({ status: 403, body: { message } })
 
+test('someone who can publish but not update puts drafts live as they are', async () => {
+  const sol = await person('Sol', [await makeRole('Senders', [{ type: '*', actions: ['read', 'publish'] }])])
+  const guides = (await call('POST', '/types/docs/entries', ada, { ...post('Guides'), publish: true })).body.data
+  const setup = (await call('POST', '/types/docs/entries', ada, { ...post('Setup'), parentId: guides.id })).body.data
+  const live = () => call('GET', `/entries/${setup.id}`, sol)
+  expect((await live()).status).toBe(404)
+
+  // A change, a move, a save that doesn't publish and a new entry each need more
+  expect(await call('PUT', `/entries/${setup.id}`, sol, { values: { title: 'Install' }, publish: true })).toEqual(
+    refused("Your roles don't let you edit Title on Docs."),
+  )
+  expect(await call('PUT', `/entries/${setup.id}`, sol, { values: {}, parentId: null, publish: true })).toEqual(
+    refused("Your roles don't let you edit Docs."),
+  )
+  expect(await call('PUT', `/entries/${setup.id}`, sol, { values: {} })).toEqual(
+    refused("Your roles don't let you edit Docs."),
+  )
+  expect(await call('POST', '/types/docs/entries', sol, { ...post('Upgrade'), publish: true })).toEqual(
+    refused("Your roles don't let you make Docs."),
+  )
+  expect((await live()).status).toBe(404)
+
+  // Publishing sends nothing, or the draft as it is, and the page stays where it is
+  expect((await call('PUT', `/entries/${setup.id}`, sol, { values: {}, publish: true })).status).toBe(200)
+  expect((await live()).body.data).toMatchObject({ parentId: guides.id, values: { title: 'Setup', slug: 'setup' } })
+})
+
 test("a role's every-type grant covers types added later, and its row for one type replaces it", async () => {
   const writers = await makeRole(
     'Writers',
