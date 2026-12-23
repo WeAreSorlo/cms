@@ -60,9 +60,9 @@
     "@lexical/rich-text": "0.54.0",
     "@lexical/selection": "0.54.0",
     "@lexical/utils": "0.54.0",
-    "i18next": "^27.2.11",
+    "i18next": "^27.2.13",
     "lexical": "0.54.0",
-    "lucide-react": "^1.89.0"
+    "lucide-react": "^1.92.0"
   },
   "peerDependencies": {
     "@sorlo/forms": "^0.1.0 || ^0.2.0",
@@ -73,8 +73,8 @@
     "@sorlo/forms": "^0.2.0",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
-    "@types/react": "^19.3.3",
-    "jsdom": "^31.0.1",
+    "@types/react": "^19.3.4",
+    "jsdom": "^31.3.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "tsup": "^9.0.0",
